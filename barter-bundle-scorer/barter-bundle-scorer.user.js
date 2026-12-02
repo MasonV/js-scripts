@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.8
+// @version      6.7.9
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1066,38 +1066,62 @@
     return { ratingPct: null, reviews: null };
   }
   // Scan a bundle row right-to-left for MSRP, rebundle count, and rating.
-  // Each cell descriptor is { text, isReview?, nums?, parsedReview? }; extractGame
-  // builds them from DOM cells, tests can pass plain text. The review cell is
-  // located first so an empty MSRP or Bundled cell cannot shift the scan onto the
-  // rating column and read "88%" as 88 bundles or "92.50%" as a $92.50 price.
-  function scanRowColumns(cells) {
-    const numsInCell = (cell) => {
-      if (Array.isArray(cell.nums)) return cell.nums;
-      return (String(cell.text || '').replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number);
-    };
+  // Each cell descriptor is { text, isReview?, parsedReview? }; extractGame builds
+  // them from DOM cells, tests can pass plain text. The review cell is located
+  // first so an empty MSRP or Bundled cell cannot shift the scan onto the rating
+  // column and read "88%" as 88 bundles or "92.50%" as a $92.50 price.
+  // `reviewIndex` may be passed to re-scan around a review cell found by the
+  // no-"%" fallback in extractGame.
+  function scanRowColumns(cells, { reviewIndex: knownReviewIndex = -1 } = {}) {
     const reviewOf = (cell) => cell.parsedReview || parseReviewCellText(String(cell.text || ''));
     const reviewMarker = /\d+(?:\.\d+)?\s*%/;
     const isReview = (cell) => (typeof cell.isReview === 'boolean'
       ? cell.isReview
       : reviewMarker.test(String(cell.text || '')));
-    // The Bundled column holds a bare count; reject descriptive cells such as
-    // "5 cards" or a rating cell so they are never mistaken for a bundle count.
+    // The Bundled column renders its count as a bare integer ("3"), a suffixed one
+    // ("3x") or with words ("3 bundles"), so the leading integer is the count.
+    // Rating cells ("88% ...") and price cells ("$19.99", "19.99") are never counts.
     const bundledCount = (cell) => {
       const text = String(cell.text || '').replace(/,/g, '').trim();
-      const match = text.match(/^(\d+)\s*[x×]?$/i);
+      if (!text || text.includes('%')) return null;
+      if (/\d+\.\d{2}/.test(text) || /[$€£₽]/.test(text)) return null;
+      const match = text.match(/^(\d+)/);
       return match ? Number(match[1]) : null;
     };
-    let reviewIndex = -1;
+    let reviewIndex = knownReviewIndex;
     let msrpIndex = -1;
     let msrp = null;
     let bundledTimes = null;
     let ratingPct = null;
     let reviews = null;
-    for (let i = cells.length - 1; i >= 0; i--) {
-      if (!isReview(cells[i])) continue;
-      reviewIndex = i;
-      ({ ratingPct, reviews } = reviewOf(cells[i]));
-      break;
+    if (reviewIndex >= 0) {
+      ({ ratingPct, reviews } = reviewOf(cells[reviewIndex]));
+    } else {
+      for (let i = cells.length - 1; i >= 0; i--) {
+        if (!isReview(cells[i])) continue;
+        reviewIndex = i;
+        ({ ratingPct, reviews } = reviewOf(cells[i]));
+        break;
+      }
+    }
+    if (reviewIndex < 0) {
+      // A review cell without a "%" marker still parses to a rating plus a review
+      // count (e.g. "92.50 (1,234)"). Treat it as the review column so its decimal
+      // rating is not read back as the MSRP price.
+      for (let i = cells.length - 1; i >= 0; i--) {
+        const parsed = reviewOf(cells[i]);
+        if (
+          parsed.ratingPct != null &&
+          parsed.ratingPct > 0 &&
+          parsed.ratingPct <= 100 &&
+          parsed.reviews != null &&
+          parsed.reviews <= 10_000_000
+        ) {
+          reviewIndex = i;
+          ({ ratingPct, reviews } = parsed);
+          break;
+        }
+      }
     }
     // MSRP is the rightmost 2-decimal price. Searching only right of the review
     // cell keeps a review's "92.50%" from being read as a price.
@@ -1389,18 +1413,18 @@
     };
     // Locate the review column first, then fill in MSRP and Bundled from the
     // cells around it so empty/dash cells cannot shift the scan leftwards.
-    const scan = scanRowColumns(cells.map(cell => ({
+    const cellDescriptors = cells.map(cell => ({
       text: (cell.textContent || '').replace(/,/g, ''),
-      nums: numsIn(cell),
       isReview: hasReviewMarker(cell),
       parsedReview: parseReviewCell(cell),
-    })));
-    const { msrp, bundledTimes } = scan;
+    }));
+    const scan = scanRowColumns(cellDescriptors);
+    let { msrp, bundledTimes } = scan;
     let { ratingPct, reviews } = scan;
     let reviewCell = scan.reviewIndex >= 0 ? cells[scan.reviewIndex] : null;
     // Fallback: if the scan didn't find review/rating data (e.g. the rating cell
-    // has no "%" marker), do a dedicated scan for a cell with both a rating and
-    // a review count.
+    // has no "%" marker and the visible text lost its review count), do a
+    // dedicated scan for a cell with both a rating and a review count.
     if (ratingPct == null && reviews == null) {
       for (let i = cells.length - 1; i >= 0; i--) {
         const cell = cells[i];
@@ -1419,6 +1443,11 @@
           reviews = parsed.reviews;
           ratingPct = parsed.ratingPct;
           reviewCell = cell;
+          // Re-scan with this cell as the review column so its "92.50" is not
+          // left in the MSRP slot read from a position at or left of it.
+          const rescan = scanRowColumns(cellDescriptors, { reviewIndex: i });
+          msrp = rescan.msrp;
+          bundledTimes = rescan.bundledTimes;
           break;
         }
       }

@@ -612,12 +612,63 @@ describe('scanRowColumns', () => {
     assert.equal(scan.reviews, 1234);
   });
 
+  it('keeps a no-% rating cell out of the MSRP slot when the MSRP cell is a dash or empty', () => {
+    const withDash = scanRowColumns(row(['Portal 2', '5 cards', '92.50 (1,234)', '-', '']));
+    assert.equal(withDash.msrp, null);
+    assert.equal(withDash.bundledTimes, null);
+    assert.equal(withDash.ratingPct, 92.5);
+    assert.equal(withDash.reviews, 1234);
+    assert.equal(withDash.reviewIndex, 2);
+
+    const withEmpty = scanRowColumns(row(['Portal 2', '5 cards', '92.50 (1,234)', '']));
+    assert.equal(withEmpty.msrp, null);
+    assert.equal(withEmpty.ratingPct, 92.5);
+    assert.equal(withEmpty.reviews, 1234);
+  });
+
+  it('honours an explicit review index when re-scanning the MSRP column', () => {
+    const scan = scanRowColumns(
+      row(['Portal 2', '5 cards', '92.50 (1,234)', '3', '$19.99']),
+      { reviewIndex: 2 },
+    );
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, 3);
+    assert.equal(scan.ratingPct, 92.5);
+    assert.equal(scan.reviews, 1234);
+  });
+
   it('reads a real bundle count from between the review and MSRP cells', () => {
     const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3', '$19.99']));
     assert.equal(scan.msrp, 19.99);
     assert.equal(scan.bundledTimes, 3);
     assert.equal(scan.ratingPct, 88);
     assert.equal(scan.reviews, 1234);
+  });
+
+  it('reads a worded Bundled count as its leading integer', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3 bundles', '$19.99']));
+    assert.equal(scan.bundledTimes, 3);
+    assert.equal(scan.msrp, 19.99);
+
+    const decorated = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3 (new)', '$19.99']));
+    assert.equal(decorated.bundledTimes, 3);
+  });
+
+  it('reads the x suffix on a Bundled count', () => {
+    assert.equal(
+      scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3x', '$19.99'])).bundledTimes,
+      3,
+    );
+    assert.equal(
+      scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3×', '$19.99'])).bundledTimes,
+      3,
+    );
+  });
+
+  it('reads a worded cell in the Bundled column as its leading count', () => {
+    const scan = scanRowColumns(row(['Portal 2', '88% (1,234)', '5 cards', '$19.99']));
+    assert.equal(scan.bundledTimes, 5);
+    assert.equal(scan.msrp, 19.99);
   });
 
   it('reads the bundle count when MSRP is a dash but Bundled is populated', () => {
@@ -640,9 +691,28 @@ describe('scanRowColumns', () => {
     assert.equal(scan.reviews, 1234);
   });
 
-  it('does not treat a descriptive numeric cell such as "5 cards" as a bundle count', () => {
-    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '-', '$19.99']));
+  it('reads the Bundled count for a review-less row with MSRP present', () => {
+    const scan = scanRowColumns(row(['Portal 2', '2', '-', '$19.99']));
+    assert.equal(scan.reviewIndex, -1);
+    assert.equal(scan.ratingPct, null);
+    assert.equal(scan.reviews, null);
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, 2);
+  });
+
+  it('reads the Bundled count when a review cell has no MSRP', () => {
+    const scan = scanRowColumns(row(['Portal 2', '88% (1,234)', '3']));
+    assert.equal(scan.reviewIndex, 1);
+    assert.equal(scan.ratingPct, 88);
+    assert.equal(scan.reviews, 1234);
+    assert.equal(scan.msrp, null);
+    assert.equal(scan.bundledTimes, 3);
+  });
+
+  it('does not read a price cell in the Bundled column as a bundle count', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '$9.99', '$19.99']));
     assert.equal(scan.bundledTimes, null);
+    assert.equal(scan.msrp, 19.99);
   });
 
   it('returns nulls for a row without price or rating data', () => {
