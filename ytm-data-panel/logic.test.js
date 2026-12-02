@@ -59,6 +59,12 @@ describe('timestampToSeconds', () => {
 		assert.equal(timestampToSeconds('10'), null)
 		assert.equal(timestampToSeconds('1:2:3:4'), null)
 		assert.equal(timestampToSeconds('xx:yy'), null)
+		assert.equal(timestampToSeconds('0:60'), null)
+		assert.equal(timestampToSeconds('0:75'), null)
+		assert.equal(timestampToSeconds('1:60:00'), null)
+		assert.equal(timestampToSeconds('1:2:03'), null)
+		assert.equal(timestampToSeconds(null), null)
+		assert.equal(timestampToSeconds(75), null)
 	})
 })
 
@@ -83,6 +89,31 @@ describe('parseChapters', () => {
 		assert.deepEqual(parseChapters('0:00 Only One'), [])
 		assert.deepEqual(parseChapters('0:15 Not Zero\n1:30 Second'), [])
 		assert.deepEqual(parseChapters('0:00\n1:00 Valid Title'), [])
+	})
+
+	test('accepts parenthesized and bracketed timestamps', () => {
+		assert.deepEqual(parseChapters('(0:00) Intro\n(2:15) Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+		assert.deepEqual(parseChapters('[0:00] Intro\n[2:15] Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+	})
+
+	test('keeps parentheses that belong to the chapter title', () => {
+		assert.deepEqual(parseChapters('0:00 (Intro)\n2:15 (Chorus)'), [
+			{ startSeconds: 0, timestamp: '0:00', title: '(Intro)' },
+			{ startSeconds: 135, timestamp: '2:15', title: '(Chorus)' },
+		])
+	})
+
+	test('skips out-of-range timestamps instead of inventing them', () => {
+		assert.deepEqual(parseChapters('0:00 Intro\n0:75 Invalid\n2:15 Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
 	})
 })
 

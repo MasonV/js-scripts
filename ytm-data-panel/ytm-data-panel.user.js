@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Data Panel
 // @namespace    ytm-data-panel
-// @version      1.1.3
+// @version      1.1.4
 // @description  Shows a data-rich floating panel on YouTube Music /watch pages — description, views, publish date, tags, and auto-detected chapters parsed from the YouTube video metadata
 // @match        *://music.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -390,11 +390,12 @@
 
 		const chapters = []
 		const lines = description.split(/\r?\n/)
-		// Matches `0:00`, `00:00`, `1:23:45`. Allows optional leading
-		// punctuation (▪ • -) and a separator (space, dash, dot) before
-		// the chapter title.
+		// Matches `0:00`, `00:00`, `1:23:45`, optionally wrapped in `(`/`)`
+		// or `[`/`]`. Only the bracket immediately closing the timestamp is
+		// stripped; a title that itself starts with `(` (e.g. `0:00 (Intro)`)
+		// keeps its parentheses.
 		const timestampRe =
-			/^[\s▪•·\-*]*((?:\d{1,2}:)?\d{1,2}:\d{2})\b[\s\-–—:.|)]*(.*)$/
+			/^[\s▪•·\-*]*[(\[]?((?:\d{1,2}:)?\d{1,2}:\d{2})\b[)\]]?[\s\-–—:.|)\]]*(.*)$/
 
 		for (const line of lines) {
 			const m = line.match(timestampRe)
@@ -418,11 +419,20 @@
 
 	/** @returns {number|null} */
 	function timestampToSeconds(ts) {
-		const parts = ts.split(':').map((p) => parseInt(p, 10))
-		if (parts.some(Number.isNaN)) return null
-		if (parts.length === 2) return parts[0] * 60 + parts[1]
-		if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
-		return null
+		if (typeof ts !== 'string') return null
+		const parts = ts.split(':')
+		if (parts.length !== 2 && parts.length !== 3) return null
+		// Reject signs, decimals and numeric overflow rather than letting
+		// parseInt silently truncate them.
+		if (!parts.every((p) => /^\d{1,2}$/.test(p))) return null
+		// In H:MM:SS the minutes field must be zero-padded and in range.
+		if (parts.length === 3 && !/^\d{2}$/.test(parts[1])) return null
+		const nums = parts.map((p) => parseInt(p, 10))
+		const seconds = nums[nums.length - 1]
+		if (seconds >= 60) return null
+		if (parts.length === 3 && nums[1] >= 60) return null
+		if (parts.length === 2) return nums[0] * 60 + seconds
+		return nums[0] * 3600 + nums[1] * 60 + seconds
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
