@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.5
+// @version      6.7.6
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1153,7 +1153,7 @@
   // Currency symbols and regex patterns for extraction from tier text
   // Matches both symbol-prefix ($9.99) and code-suffix (9.99 USD) formats
   const CURRENCY_DEFS = [
-    { code: 'USD', symbol: '$',  re: /(?:\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*USD)/ },
+    { code: 'USD', symbol: '$',  re: /(?:(?<![A-Z])\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*USD)/ },
     { code: 'EUR', symbol: '\u20AC', re: /(?:\u20AC\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*EUR)/ },
     { code: 'GBP', symbol: '\u00A3', re: /(?:\u00A3\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*GBP)/ },
     { code: 'CAD', symbol: 'C$', re: /(?:C\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*CAD)/ },
@@ -1176,15 +1176,13 @@
           const m = text.match(cd.re);
           if (m) prices[cd.code] = parseFloat(m[1] || m[2]);
         }
-        const priceMatch = text.match(/\$\s*(\d+(?:\.\d{1,2})?)/);
         // Extract a clean label: text before first price/currency indicator
         const labelMatch = text.match(/^(.+?)(?:\s*[:|\-]\s*(?:\d|[$€£₽CA])|$)/);
         const label = labelMatch ? labelMatch[1].replace(/\s*[:|\-–—]\s*$/, '').trim() : text.substring(0, 40);
-        // Prefer USD price; fall back to first detected currency if USD absent
-        let tierPrice = priceMatch ? parseFloat(priceMatch[1]) : null;
-        if (tierPrice == null && Object.keys(prices).length > 0) {
-          tierPrice = prices[Object.keys(prices)[0]];
-        }
+        // Prefer USD, then the first currency detected (e.g. CAD/AUD-only headers).
+        const tierPrice = Object.keys(prices).length > 0
+          ? (prices.USD ?? prices[Object.keys(prices)[0]] ?? null)
+          : null;
         currentTier = {
           name: text.substring(0, 80),
           label: label || text.substring(0, 40),
