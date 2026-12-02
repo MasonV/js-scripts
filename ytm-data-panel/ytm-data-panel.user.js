@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Data Panel
 // @namespace    ytm-data-panel
-// @version      1.1.4
+// @version      1.1.5
 // @description  Shows a data-rich floating panel on YouTube Music /watch pages — description, views, publish date, tags, and auto-detected chapters parsed from the YouTube video metadata
 // @match        *://music.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -391,17 +391,29 @@
 		const chapters = []
 		const lines = description.split(/\r?\n/)
 		// Matches `0:00`, `00:00`, `1:23:45`, optionally wrapped in `(`/`)`
-		// or `[`/`]`. Only the bracket immediately closing the timestamp is
-		// stripped; a title that itself starts with `(` (e.g. `0:00 (Intro)`)
-		// keeps its parentheses.
+		// or `[`/`]`. The opener and any closer directly after the timestamp
+		// are captured so they can be paired and so a wrapper that closes at
+		// the end of the line (`(0:00 - Intro)`) is fully stripped. A title
+		// whose own `(` does not follow an opener (e.g. `0:00 (Intro)`) keeps
+		// its parentheses.
 		const timestampRe =
-			/^[\s▪•·\-*]*[(\[]?((?:\d{1,2}:)?\d{1,2}:\d{2})\b[)\]]?[\s\-–—:.|)\]]*(.*)$/
+			/^[\s▪•·\-*]*([([]?)((?:\d{1,2}:)?\d{1,2}:\d{2})\b([)\]]?)(.*)$/
 
 		for (const line of lines) {
 			const m = line.match(timestampRe)
 			if (!m) continue
-			const timestamp = m[1]
-			const title = (m[2] || '').trim()
+			const opener = m[1]
+			const timestamp = m[2]
+			const closer = m[3]
+			// A closer right after the timestamp must match the opener;
+			// otherwise `(0:00] Intro` would look like a wrapped timestamp.
+			if (opener && closer && closer !== (opener === '(' ? ')' : ']')) continue
+			let title = m[4].replace(/^[\s\-–—:.|)\]]+/, '').trim()
+			// The bracket opened immediately before the timestamp wraps the
+			// whole line, so strip its matching closer at the end of the title.
+			if (opener && title.endsWith(opener === '(' ? ')' : ']')) {
+				title = title.slice(0, -1).trimEnd()
+			}
 			if (!title) continue
 			const startSeconds = timestampToSeconds(timestamp)
 			if (startSeconds == null) continue

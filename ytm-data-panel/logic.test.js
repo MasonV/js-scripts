@@ -102,10 +102,30 @@ describe('parseChapters', () => {
 		])
 	})
 
+	test('strips a bracket that wraps the whole chapter line', () => {
+		assert.deepEqual(parseChapters('(0:00 - Intro)\n(2:15 - Chorus)'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+		assert.deepEqual(parseChapters('[0:00 - Intro]\n[2:15 - Chorus]'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+	})
+
+	test('rejects timestamps whose brackets do not pair', () => {
+		assert.deepEqual(parseChapters('0:00 Intro\n(2:15] Chorus'), [])
+		assert.deepEqual(parseChapters('0:00 Intro\n[2:15) Chorus'), [])
+	})
+
 	test('keeps parentheses that belong to the chapter title', () => {
 		assert.deepEqual(parseChapters('0:00 (Intro)\n2:15 (Chorus)'), [
 			{ startSeconds: 0, timestamp: '0:00', title: '(Intro)' },
 			{ startSeconds: 135, timestamp: '2:15', title: '(Chorus)' },
+		])
+		assert.deepEqual(parseChapters('(0:00) Intro\n[2:15] Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
 		])
 	})
 
