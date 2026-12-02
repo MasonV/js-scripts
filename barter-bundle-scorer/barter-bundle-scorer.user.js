@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.6
+// @version      6.7.7
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1152,8 +1152,10 @@
   const STORAGE_KEY_CURRENCY = 'bvg_scorer_currency_v1';
   // Currency symbols and regex patterns for extraction from tier text
   // Matches both symbol-prefix ($9.99) and code-suffix (9.99 USD) formats
+  // The optional "US" prefix keeps US$10.99 parsing as USD; the lookbehind still
+  // rejects C$/A$/NZ$/HK$/S$/R$ so those stay non-USD.
   const CURRENCY_DEFS = [
-    { code: 'USD', symbol: '$',  re: /(?:(?<![A-Z])\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*USD)/ },
+    { code: 'USD', symbol: '$',  re: /(?:(?<![A-Z])(?:US)?\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*USD)/ },
     { code: 'EUR', symbol: '\u20AC', re: /(?:\u20AC\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*EUR)/ },
     { code: 'GBP', symbol: '\u00A3', re: /(?:\u00A3\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*GBP)/ },
     { code: 'CAD', symbol: 'C$', re: /(?:C\$\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*CAD)/ },

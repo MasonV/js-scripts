@@ -502,6 +502,23 @@ describe('detectTiers currency parsing', () => {
     assert.equal(tier.prices.USD, 10.99);
     assert.equal(tier.price, 10.99);
   });
+
+  it('parses a US$ tier header as USD', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: US$10.99'));
+    assert.equal(tier.prices.USD, 10.99);
+    assert.equal(tier.price, 10.99);
+    assert.equal(formatTierPrice(tier, 'USD'), '$10.99');
+  });
+
+  it('does not read NZ$ or HK$ tier headers as USD', () => {
+    const [nzTier] = detectTiers(tierTable('Tier 1: NZ$19.99'));
+    assert.equal(nzTier.prices.USD, undefined);
+    assert.equal(nzTier.price, null);
+
+    const [hkTier] = detectTiers(tierTable('Tier 1: HK$99.99'));
+    assert.equal(hkTier.prices.USD, undefined);
+    assert.equal(hkTier.price, null);
+  });
 });
 
 describe('computeBundleScores', () => {
