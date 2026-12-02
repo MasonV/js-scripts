@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Widescreen
 // @namespace    ai-chat-widescreen
-// @version      1.1.3
+// @version      1.1.4
 // @description  Widescreen mode for ChatGPT, Claude, and Gemini — widens the narrow chat column to fit your monitor, with a per-site width control
 // @match        https://chatgpt.com/*
 // @match        https://claude.ai/*
@@ -216,6 +216,7 @@
 	let dynamicStyle = null
 	let applyTimer = null
 	let reportedClaims = false
+	let reportedUnpausable = false
 
 	// GM_addStyle is used for the injected sheet so a strict CSP on these
 	// pages can't drop it; the returned node is reused as a live stylesheet.
@@ -451,8 +452,10 @@
 
 	// A site that drives its column from a variable has already been widened
 	// by bootEarly(), so getComputedStyle() would report our own width rather
-	// than the site's. There is nothing to pause when every anchor is already
-	// inside a claimed container — the walk breaks without measuring.
+	// than the site's. This predicate only checks the anchor's own tag, so it
+	// skips the pause when every anchor is itself claimed — tagFrom() ends the
+	// walk at the first tagged node without measuring. An anchor whose ancestor
+	// is tagged still pauses: over-pausing is harmless, measuring is not.
 	function needsStockMeasurement() {
 		return anchorsFor([...site.thread, ...site.composer]).some(
 			el => !el.hasAttribute(WIDE_ATTR)
@@ -461,9 +464,18 @@
 
 	// Rendering is atomic in JS, so disabling and restoring the sheet inside a
 	// single task can't flicker: the browser lays out once, after the restore.
+	// Returns whether the width override is really off. Some engines expose no
+	// `sheet` on the node and no IDL `disabled`, so writing the property alone
+	// would leave our widths in place — the caller must not measure then.
 	function pauseDynamicStyle(paused) {
-		if (!dynamicStyle) return
+		if (!dynamicStyle) return true
+		if (dynamicStyle.sheet) {
+			dynamicStyle.sheet.disabled = paused
+			return true
+		}
+		if (!('disabled' in dynamicStyle)) return false
 		dynamicStyle.disabled = paused
+		return true
 	}
 
 	function apply() {
@@ -477,14 +489,20 @@
 		// Order matters: the content pass stops at a thread-tagged element, so
 		// the column has to be claimed first. Both passes measure max-width,
 		// so both run with our width override lifted.
-		const measuringStock = site.widthVars.length > 0 && needsStockMeasurement()
+		const wantsStock = site.widthVars.length > 0 && needsStockMeasurement()
+		const paused = wantsStock ? pauseDynamicStyle(true) : false
 		let claimed = 0
-		if (measuringStock) pauseDynamicStyle(true)
-		try {
-			claimed = tagFrom(site.thread, 'thread') + tagFrom(site.composer, 'composer')
-			claimed += tagContentBlocks()
-		} finally {
-			if (measuringStock) pauseDynamicStyle(false)
+		if (wantsStock && !paused && !reportedUnpausable) {
+			reportedUnpausable = true
+			log('Dynamic sheet could not be paused; skipping this stock-width pass.')
+		}
+		if (!wantsStock || paused) {
+			try {
+				claimed = tagFrom(site.thread, 'thread') + tagFrom(site.composer, 'composer')
+				claimed += tagContentBlocks()
+			} finally {
+				if (paused) pauseDynamicStyle(false)
+			}
 		}
 		if (claimed && !reportedClaims) {
 			reportedClaims = true
