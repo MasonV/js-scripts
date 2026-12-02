@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.4.4
+// @version      1.4.5
 // @description  Automatically redirects YouTube music videos to YouTube Music
 // @match        *://www.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -334,6 +334,19 @@
 		}
 	}
 
+	/**
+	 * Decides which redirect UI action a video needs, without touching the DOM.
+	 * Returns 'none' when a blocked channel must also clear any stale UI left
+	 * over from the previous video in an SPA navigation.
+	 */
+	function decideRedirectAction({ category, channelId, channelBlocked, channelInList }) {
+		if (!category && !channelId) return 'button'
+		if (channelBlocked) return 'none'
+		if (channelInList) return 'redirect'
+		if (category === 'Music') return 'redirect'
+		return 'button'
+	}
+
 	// ═══════════════════════════════════════════════════════════════════
 	//  VIDEO DETECTION
 	// ═══════════════════════════════════════════════════════════════════
@@ -397,6 +410,21 @@
 	function processVideoDetails(videoId, { category, channelId, channelName }) {
 		if (getVideoId() !== videoId) return
 
+		const action = decideRedirectAction({
+			category,
+			channelId,
+			channelBlocked: Boolean(channelId && isChannelBlocked(channelId)),
+			channelInList: Boolean(channelId && isChannelInList(channelId)),
+		})
+
+		if (action === 'none') {
+			log(`Channel "${channelName}" is blocked — skipping redirect UI`)
+			// Defensive: the button from the previous SPA-navigated video may
+			// still be mounted with a stale videoId closure.
+			removeRedirectButton()
+			return
+		}
+
 		if (!category && !channelId) {
 			warn(`Could not determine details for ${videoId}`)
 			injectRedirectButton(videoId, null, null)
@@ -405,18 +433,10 @@
 
 		log(`${videoId} — category: "${category}", channel: "${channelName}"`)
 
-		if (channelId && isChannelBlocked(channelId)) {
-			log(`Channel "${channelName}" is blocked — skipping redirect UI`)
-			return
-		}
-
-		if (channelId && isChannelInList(channelId)) {
-			log(`Channel "${channelName}" is in auto-redirect list`)
-			redirectToMusic(videoId)
-			return
-		}
-
-		if (category === 'Music') {
+		if (action === 'redirect') {
+			if (channelId && isChannelInList(channelId)) {
+				log(`Channel "${channelName}" is in auto-redirect list`)
+			}
 			redirectToMusic(videoId)
 			return
 		}
@@ -741,6 +761,9 @@
 
 	function removeDropdown() {
 		document.getElementById(DROPDOWN_ID)?.remove()
+		// Keep the menu button's open state in sync; otherwise the next
+		// injectRedirectButton() would show it visually open with no dropdown.
+		document.getElementById(MENU_BTN_ID)?.classList.remove('ytmr-open')
 	}
 
 	function removeRedirectButton() {
@@ -762,13 +785,14 @@
 
 	// YouTube SPA navigation — fired after client-side route changes
 	document.addEventListener('yt-navigate-finish', () => {
+		// Always clear stale UI first: /watch -> /watch transitions otherwise
+		// leave the previous video's button and dropdown mounted.
+		removeRedirectButton()
 		cancelPoll()
 		// Clear cache so returning to the same video recreates the dropdown
 		checked.clear()
 		if (window.location.pathname === '/watch') {
 			handleWatch()
-		} else {
-			removeRedirectButton()
 		}
 	})
 
