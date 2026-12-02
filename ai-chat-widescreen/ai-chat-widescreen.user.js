@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Widescreen
 // @namespace    ai-chat-widescreen
-// @version      1.1.2
+// @version      1.1.3
 // @description  Widescreen mode for ChatGPT, Claude, and Gemini — widens the narrow chat column to fit your monitor, with a per-site width control
 // @match        https://chatgpt.com/*
 // @match        https://claude.ai/*
@@ -449,6 +449,23 @@
 		return narrowest
 	}
 
+	// A site that drives its column from a variable has already been widened
+	// by bootEarly(), so getComputedStyle() would report our own width rather
+	// than the site's. There is nothing to pause when every anchor is already
+	// inside a claimed container — the walk breaks without measuring.
+	function needsStockMeasurement() {
+		return anchorsFor([...site.thread, ...site.composer]).some(
+			el => !el.hasAttribute(WIDE_ATTR)
+		)
+	}
+
+	// Rendering is atomic in JS, so disabling and restoring the sheet inside a
+	// single task can't flicker: the browser lays out once, after the restore.
+	function pauseDynamicStyle(paused) {
+		if (!dynamicStyle) return
+		dynamicStyle.disabled = paused
+	}
+
 	function apply() {
 		if (!settings.enabled) {
 			untagAll()
@@ -458,9 +475,17 @@
 		}
 
 		// Order matters: the content pass stops at a thread-tagged element, so
-		// the column has to be claimed first.
-		let claimed = tagFrom(site.thread, 'thread') + tagFrom(site.composer, 'composer')
-		claimed += tagContentBlocks()
+		// the column has to be claimed first. Both passes measure max-width,
+		// so both run with our width override lifted.
+		const measuringStock = site.widthVars.length > 0 && needsStockMeasurement()
+		let claimed = 0
+		if (measuringStock) pauseDynamicStyle(true)
+		try {
+			claimed = tagFrom(site.thread, 'thread') + tagFrom(site.composer, 'composer')
+			claimed += tagContentBlocks()
+		} finally {
+			if (measuringStock) pauseDynamicStyle(false)
+		}
 		if (claimed && !reportedClaims) {
 			reportedClaims = true
 			log(`Widened ${claimed} container(s) on ${site.label}.`)
