@@ -129,6 +129,21 @@ describe('parseChapters', () => {
 		])
 	})
 
+	test('keeps title brackets after a wrapped timestamp', () => {
+		assert.deepEqual(parseChapters('(0:00) Intro (Live)\n(2:15) Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Intro (Live)' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+		assert.deepEqual(parseChapters('(0:00) (Intro)\n(2:15) Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: '(Intro)' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+		assert.deepEqual(parseChapters('[0:00] Mix [Remix]\n[2:15] Chorus'), [
+			{ startSeconds: 0, timestamp: '0:00', title: 'Mix [Remix]' },
+			{ startSeconds: 135, timestamp: '2:15', title: 'Chorus' },
+		])
+	})
+
 	test('skips out-of-range timestamps instead of inventing them', () => {
 		assert.deepEqual(parseChapters('0:00 Intro\n0:75 Invalid\n2:15 Chorus'), [
 			{ startSeconds: 0, timestamp: '0:00', title: 'Intro' },

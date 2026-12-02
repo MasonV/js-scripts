@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Data Panel
 // @namespace    ytm-data-panel
-// @version      1.1.5
+// @version      1.1.6
 // @description  Shows a data-rich floating panel on YouTube Music /watch pages — description, views, publish date, tags, and auto-detected chapters parsed from the YouTube video metadata
 // @match        *://music.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -411,7 +411,10 @@
 			let title = m[4].replace(/^[\s\-–—:.|)\]]+/, '').trim()
 			// The bracket opened immediately before the timestamp wraps the
 			// whole line, so strip its matching closer at the end of the title.
-			if (opener && title.endsWith(opener === '(' ? ')' : ']')) {
+			// Skip the strip when the timestamp already consumed a closer: then
+			// the opener wrapped only the timestamp, and the title keeps its own
+			// brackets (`(0:00) Intro (Live)` must not lose the final `)`).
+			if (opener && !closer && title.endsWith(opener === '(' ? ')' : ']')) {
 				title = title.slice(0, -1).trimEnd()
 			}
 			if (!title) continue
