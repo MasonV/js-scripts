@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Fanatical Autoclaim
 // @namespace    fanatical-autoclaim
-// @version      1.5.6
+// @version      1.5.7
 // @description  Bulk-reveal Steam keys on Fanatical order pages and open Steam redeem pages one at a time
 // @match        https://www.fanatical.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -560,8 +560,10 @@
     // Groups of five letters/digits separated by dashes: XXXXX-XXXXX-XXXXX,
     // optionally followed by two more groups for 5-group retail keys. The
     // boundary checks must exclude dashes: \b matches at a hyphen, which used
-    // to truncate AAAAA-BBBBB-CCCCC-DDDDD-EEEEE to its first three groups.
-    const STEAM_KEY_RE = /(?<![A-Z0-9-])[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?:-[A-Z0-9]{5}-[A-Z0-9]{5})?(?![A-Z0-9-])/
+    // to truncate AAAAA-BBBBB-CCCCC-DDDDD-EEEEE to its first three groups. They
+    // cover the same characters \b treats as word characters (letters, digits,
+    // underscore) so a key glued to surrounding text is still rejected.
+    const STEAM_KEY_RE = /(?<![A-Za-z0-9_-])[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?:-[A-Z0-9]{5}-[A-Z0-9]{5})?(?![A-Za-z0-9_-])/
 
     function steamRedeemUrl(key) {
         return `steam://registerkey/${key}`

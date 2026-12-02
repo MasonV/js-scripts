@@ -443,6 +443,14 @@ test('STEAM_KEY_RE rejects 4-group codes instead of partially matching', () => {
   assert.equal('AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF'.match(steam.STEAM_KEY_RE), null)
 })
 
+test('STEAM_KEY_RE rejects keys glued to word characters or hyphens', () => {
+  assert.equal('keyAAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('serial_AAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('AAAAA-BBBBB-CCCCCx'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('X-AAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('AAAAA-BBBBB-CCCCC-'.match(steam.STEAM_KEY_RE), null)
+})
+
 test('steamRedeemUrl builds a registerkey URL', () => {
   assert.equal(steam.steamRedeemUrl('AAAAA-BBBBB-CCCCC'), 'steam://registerkey/AAAAA-BBBBB-CCCCC')
 })
