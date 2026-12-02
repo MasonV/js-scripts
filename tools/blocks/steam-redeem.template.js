@@ -7,8 +7,11 @@
 // Steam has no web redeem page a script can drive, so a key is handed to
 // the Steam client through a steam://registerkey/ URL.
 
-// Groups of five letters/digits separated by dashes: XXXXX-XXXXX-XXXXX
-const STEAM_KEY_RE = /\b[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b/
+// Groups of five letters/digits separated by dashes: XXXXX-XXXXX-XXXXX,
+// optionally followed by two more groups for 5-group retail keys. The
+// boundary checks must exclude dashes: \b matches at a hyphen, which used
+// to truncate AAAAA-BBBBB-CCCCC-DDDDD-EEEEE to its first three groups.
+const STEAM_KEY_RE = /(?<![A-Z0-9-])[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?:-[A-Z0-9]{5}-[A-Z0-9]{5})?(?![A-Z0-9-])/
 
 function steamRedeemUrl(key) {
 	return `steam://registerkey/${key}`
@@ -31,7 +34,8 @@ function findSteamKeys() {
 		if (el.children.length > 3) return
 		const text = el.textContent.trim()
 		const match = text.match(STEAM_KEY_RE)
-		if (match && text.length < 30 && !keys.some(k => k.key === match[0])) {
+		// A 5-group key is 29 chars; allow a short label or whitespace around it.
+		if (match && text.length <= 40 && !keys.some(k => k.key === match[0])) {
 			keys.push({ key: match[0], element: el })
 		}
 	})
