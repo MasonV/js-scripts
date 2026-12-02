@@ -23,6 +23,8 @@ function loadYtMusicRedirectLogic() {
 		return {
 			getVideoId,
 			extractVideoDetailsFromPlayerResponse,
+			mergeVideoDetails,
+			hasUsableVideoDetails,
 			isMusicFromPlayerResponse,
 			parsePlayerResponseFromHtml,
 			decideRedirectAction,
@@ -34,6 +36,8 @@ function loadYtMusicRedirectLogic() {
 const {
 	getVideoId,
 	extractVideoDetailsFromPlayerResponse,
+	mergeVideoDetails,
+	hasUsableVideoDetails,
 	isMusicFromPlayerResponse,
 	parsePlayerResponseFromHtml,
 	decideRedirectAction,
@@ -76,6 +80,45 @@ describe('isMusicFromPlayerResponse & extractVideoDetailsFromPlayerResponse', ()
 		assert.equal(isMusicFromPlayerResponse({ videoDetails: { videoId: 'other', category: 'Music' } }, 'vid1'), false)
 		assert.equal(extractVideoDetailsFromPlayerResponse({ videoDetails: { videoId: 'other', category: 'Music' } }, 'vid1'), null)
 		assert.equal(isMusicFromPlayerResponse(null, 'vid1'), false)
+	})
+
+	test('returns null for shells without a videoId or usable fields', () => {
+		// No expectedVideoId: a response without an ID must not pass as a match.
+		assert.equal(
+			extractVideoDetailsFromPlayerResponse({ videoDetails: { category: 'Music', channelId: 'ch1' } }),
+			null
+		)
+		// Early SPA shell: has an ID but nothing else yet.
+		assert.equal(extractVideoDetailsFromPlayerResponse({ videoDetails: { videoId: 'vid1' } }, 'vid1'), null)
+		// A channel ID alone is still useful (list membership can decide it).
+		assert.deepEqual(
+			extractVideoDetailsFromPlayerResponse({ videoDetails: { videoId: 'vid1', channelId: 'ch1' } }, 'vid1'),
+			{ category: null, channelId: 'ch1', channelName: null }
+		)
+	})
+})
+
+describe('mergeVideoDetails & hasUsableVideoDetails', () => {
+	test('fills a missing category from the initial response', () => {
+		const live = { category: null, channelId: 'UC123', channelName: 'Rick Astley' }
+		const initial = { category: 'Music', channelId: 'UC123', channelName: 'Rick Astley' }
+		assert.deepEqual(mergeVideoDetails(live, initial), {
+			category: 'Music',
+			channelId: 'UC123',
+			channelName: 'Rick Astley',
+		})
+		assert.equal(mergeVideoDetails(null, initial), initial)
+		assert.equal(mergeVideoDetails(live, null), live)
+		assert.equal(mergeVideoDetails(null, null), null)
+	})
+
+	test('only treats category-less details as usable when a list decides them', () => {
+		const partial = { category: null, channelId: 'ch1', channelName: 'Artist' }
+		assert.equal(hasUsableVideoDetails(partial), false)
+		assert.equal(hasUsableVideoDetails(partial, { channelInList: true }), true)
+		assert.equal(hasUsableVideoDetails(partial, { channelBlocked: true }), true)
+		assert.equal(hasUsableVideoDetails({ category: 'Music', channelId: null }), true)
+		assert.equal(hasUsableVideoDetails(null), false)
 	})
 })
 
@@ -134,6 +177,25 @@ describe('parsePlayerResponseFromHtml', () => {	test('parses category, channelId
 			category: null,
 			channelId: null,
 			channelName: null,
+		})
+	})
+
+	test('decodes JSON string escapes in category and author', () => {
+		const html =
+			'<script>{"videoDetails":{"channelId":"UC1","author":"Florence \\u0026 The Machine"},"microformat":{"playerMicroformatRenderer":{"category":"Music \\u0026 Lyrics"}}}</script>'
+		assert.deepEqual(parsePlayerResponseFromHtml(html), {
+			category: 'Music & Lyrics',
+			channelId: 'UC1',
+			channelName: 'Florence & The Machine',
+		})
+	})
+
+	test('does not truncate at escaped quotes', () => {
+		const html = '<script>{"videoDetails":{"channelId":"UC2","author":"Say \\"Hi\\"","category":"Gaming"}}</script>'
+		assert.deepEqual(parsePlayerResponseFromHtml(html), {
+			category: 'Gaming',
+			channelId: 'UC2',
+			channelName: 'Say "Hi"',
 		})
 	})
 })

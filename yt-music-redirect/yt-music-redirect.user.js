@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.4.5
+// @version      1.4.6
 // @description  Automatically redirects YouTube music videos to YouTube Music
 // @match        *://www.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -306,18 +306,50 @@
 
 	function extractVideoDetailsFromPlayerResponse(resp, expectedVideoId) {
 		if (!resp || !resp.videoDetails) return null
-		if (expectedVideoId && resp.videoDetails.videoId !== expectedVideoId) return null
+		const vd = resp.videoDetails
+		// A response with no videoId is either a shell or another video. Treating
+		// it as a match would make getVideoDetails accept stale SPA navigation data.
+		if (!vd.videoId) return null
+		if (expectedVideoId && vd.videoId !== expectedVideoId) return null
 		// YouTube moved category out of videoDetails into microformat at some point;
 		// fall back through both locations.
 		const category =
 			resp.microformat?.playerMicroformatRenderer?.category ||
-			resp.videoDetails.category ||
+			vd.category ||
 			null
+		const channelId = vd.channelId || null
+		// Neither field means the response carries nothing usable yet; returning
+		// an object here would short-circuit polling and the HTML fallback.
+		if (!category && !channelId) return null
 		return {
 			category,
-			channelId: resp.videoDetails.channelId || null,
-			channelName: resp.videoDetails.author || null,
+			channelId,
+			channelName: vd.author || null,
 		}
+	}
+
+	/**
+	 * Combines two details sources, preferring non-null fields from primary.
+	 * The live player response often has channel data while only the initial
+	 * response (or HTML fallback) carries microformat's category.
+	 */
+	function mergeVideoDetails(primary, fallback) {
+		if (!primary) return fallback || null
+		if (!fallback) return primary
+		return {
+			category: primary.category ?? fallback.category ?? null,
+			channelId: primary.channelId ?? fallback.channelId ?? null,
+			channelName: primary.channelName ?? fallback.channelName ?? null,
+		}
+	}
+
+	/**
+	 * True when details are enough to decide the redirect without waiting for
+	 * a category: a list membership already decides it.
+	 */
+	function hasUsableVideoDetails(details, { channelInList = false, channelBlocked = false } = {}) {
+		if (!details) return false
+		return details.category != null || channelInList || channelBlocked
 	}
 
 	function isMusicFromPlayerResponse(resp, expectedVideoId) {
@@ -325,12 +357,26 @@
 		return Boolean(details && details.category === 'Music')
 	}
 
+	/**
+	 * Reads one string field out of inline JSON and decodes JSON escapes.
+	 * A raw regex would leave `\u0026` literal (and stop at an escaped quote).
+	 */
+	function parseJsonStringField(text, field) {
+		const match = text.match(new RegExp(`"${field}":"((?:[^"\\\\]|\\\\.)*)"`))
+		if (!match) return null
+		try {
+			return JSON.parse(`"${match[1]}"`)
+		} catch {
+			return match[1]
+		}
+	}
+
 	function parsePlayerResponseFromHtml(html) {
 		const text = String(html || '')
 		return {
-			category: text.match(/"category":"([^"]+)"/)?.[1] || null,
-			channelId: text.match(/"channelId":"([^"]+)"/)?.[1] || null,
-			channelName: text.match(/"author":"([^"]+)"/)?.[1] || null,
+			category: parseJsonStringField(text, 'category'),
+			channelId: parseJsonStringField(text, 'channelId'),
+			channelName: parseJsonStringField(text, 'author'),
 		}
 	}
 
@@ -360,8 +406,10 @@
 		// unsafeWindow needed because GM_xmlhttpRequest grant puts us in sandbox
 		const pageDoc = unsafeWindow.document || document
 		const liveResp = pageDoc.getElementById('movie_player')?.getPlayerResponse?.()
-		return (
-			extractVideoDetailsFromPlayerResponse(liveResp, videoId) ||
+		// Merge instead of short-circuiting: liveResp may lack microformat
+		// (category) while ytInitialPlayerResponse has it for the same video.
+		return mergeVideoDetails(
+			extractVideoDetailsFromPlayerResponse(liveResp, videoId),
 			extractVideoDetailsFromPlayerResponse(unsafeWindow.ytInitialPlayerResponse, videoId)
 		)
 	}
@@ -463,20 +511,24 @@
 	function pollForDetails(videoId, remaining) {
 		if (activePollVideoId !== videoId || getVideoId() !== videoId) return
 
-		if (remaining <= 0) {
-			log(`Player response stale for ${videoId}, fetching page as fallback`)
-			fetchVideoDetails(videoId).then((details) => {
-				if (activePollVideoId !== videoId || getVideoId() !== videoId) return
-				checked.add(videoId)
-				processVideoDetails(videoId, details)
-			})
+		const details = getVideoDetails(videoId)
+		const channelInList = Boolean(details?.channelId && isChannelInList(details.channelId))
+		const channelBlocked = Boolean(details?.channelId && isChannelBlocked(details.channelId))
+		// A response without a category is not final: microformat may still be
+		// attached on a later poll, and the HTML fallback can supply it at timeout.
+		if (hasUsableVideoDetails(details, { channelInList, channelBlocked })) {
+			checked.add(videoId)
+			processVideoDetails(videoId, details)
 			return
 		}
 
-		const details = getVideoDetails(videoId)
-		if (details) {
-			checked.add(videoId)
-			processVideoDetails(videoId, details)
+		if (remaining <= 0) {
+			log(`Player response stale for ${videoId}, fetching page as fallback`)
+			fetchVideoDetails(videoId).then((fetched) => {
+				if (activePollVideoId !== videoId || getVideoId() !== videoId) return
+				checked.add(videoId)
+				processVideoDetails(videoId, mergeVideoDetails(details, fetched))
+			})
 			return
 		}
 
