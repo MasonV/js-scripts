@@ -174,6 +174,15 @@ test('hideReason: unrated hides only when asked and only once settled', () => {
 	assert.equal(L.hideReason(none, { ...ALL_ON, hideUnrated: true }), 'unrated')
 })
 
+test('hideReason: failed or halted lookups stay unknown, not unrated', () => {
+	// readRating reports failed, halted and keyless lookups as unsettled, so
+	// they must never reach the confirmed-unrated branch.
+	const unknown = { ...UNKNOWN, rating: null, ratingSettled: false }
+	const ON = { ...ALL_ON, hideUnrated: true }
+	assert.equal(L.hideReason(unknown, ON), null)
+	assert.equal(L.hideReason({ ...unknown, ratingSettled: true }, ON), 'unrated')
+})
+
 test('isRatingFresh: misses expire sooner than hits', () => {
 	const now = 100 * DAY
 	assert.equal(L.isRatingFresh({ r: 7, t: now - 10 * DAY }, now), true)

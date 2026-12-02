@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prime Video Filter
 // @namespace    prime-video-filter
-// @version      0.2.4
+// @version      0.2.5
 // @description  Hide Prime Video titles you can't watch with Prime, titles you've already watched, and titles below an IMDb rating you choose
 // @match        https://www.primevideo.com/*
 // @match        https://www.amazon.com/gp/video/*
@@ -491,22 +491,24 @@
 		}, 1000)
 	}
 
-	// { rating, settled } — settled means we looked and there's nothing
-	// more to learn this session.
+	// { rating, settled, canLookup } — settled means we confirmed the
+	// rating (or its absence) from the card or a fresh cache entry. Failed,
+	// halted and keyless lookups are unsettled and must not be reported as
+	// confirmed unrated; canLookup says whether a fetch could still help.
 	function readRating(card) {
 		const onCard = extractImdbRating(cardLabels(card)) ?? extractImdbRating(card.textContent)
 		if (onCard != null) return { rating: onCard, settled: true }
 
 		const href = readCardHref(card)
 		const key = detailKey(href)
-		if (!key) return { rating: null, settled: true }
+		if (!key) return { rating: null, settled: false, canLookup: false }
 
 		const entry = loadRatingCache()[key]
 		if (isRatingFresh(entry, Date.now())) return { rating: entry.r, settled: true }
 		if (failedRatingKeys.has(key) || ratingHaltedReason != null) {
-			return { rating: null, settled: true }
+			return { rating: null, settled: false, canLookup: false }
 		}
-		return { rating: null, settled: false, key, href }
+		return { rating: null, settled: false, canLookup: true, key, href }
 	}
 
 	function queueRatingLookup(key, href) {
@@ -717,7 +719,7 @@
 				const r = readRating(card)
 				facts.rating = r.rating
 				facts.ratingSettled = r.settled
-				if (!r.settled) {
+				if (!r.settled && r.canLookup) {
 					counts.ratingPending++
 					if (nearScreen.has(card)) queueRatingLookup(r.key, r.href)
 					else watchForRating(card)
