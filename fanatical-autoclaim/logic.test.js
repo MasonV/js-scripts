@@ -399,3 +399,98 @@ test('createPanel initializes delay input with current revealDelayMs instead of 
 
     assert.equal(capturedDelayInitialValue, 2500)
 })
+
+test('revealAllKeys clears isRevealing before refreshing Redeem Next so the rate cap is honoured', async () => {
+    const src = fs.readFileSync(path.join(__dirname, 'fanatical-autoclaim.user.js'), 'utf8')
+    const revealMatch = src.match(/async function revealAllKeys\(\)\s*\{[\s\S]*?\n    \}/)
+    assert.ok(revealMatch, 'revealAllKeys not found')
+
+    function makeHarness(aborted) {
+        const state = { flags: [], controls: [], statuses: [] }
+        const pendingAbort = aborted
+        const button = {
+            id: 'reveal-1',
+            isConnected: true,
+            click() {
+                this.isConnected = false
+            },
+        }
+
+        const run = new Function(
+            'findButtonsByText',
+            'findSteamKeys',
+            'getGameName',
+            'getRevealRowContainer',
+            'STEAM_KEY_RE',
+            'sleep',
+            'log',
+            'logItem',
+            'updateStatus',
+            'clampRevealDelay',
+            'setControlsEnabled',
+            'setButtonsEnabled',
+            'updateRedeemButtonLabel',
+            'isRevealAborted',
+            'recordRevealOutcome',
+            'computeRevealBackoffMs',
+            'MAX_CONSECUTIVE_FAILURES',
+            'REVEAL_VERIFY_TIMEOUT_MS',
+            'REVEAL_POLL_INTERVAL_MS',
+            'window',
+            'state',
+            `
+            let isRevealing = false
+            let revealAborted = false
+            let revealBtn = { id: 'fac-reveal-btn' }
+            let redeemBtn = { id: 'fac-redeem-btn' }
+            let revealDelayMs = 0
+            ${revealMatch[0]}
+            state.getIsRevealing = () => isRevealing
+            return revealAllKeys()
+            `,
+        )(
+            text => (text === 'Reveal Key' ? [button] : []),
+            () => [],
+            () => 'Game',
+            () => null,
+            /[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}/,
+            async () => {},
+            () => {},
+            () => {},
+            msg => state.statuses.push(msg),
+            v => v,
+            (controls, enabled) => state.controls.push({ ids: controls.map(c => c && c.id), enabled }),
+            enabled => state.controls.push({ ids: ['fac-reveal-btn', 'fac-redeem-btn'], enabled }),
+            () => state.flags.push(state.getIsRevealing()),
+            () => pendingAbort,
+            () => ({ consecutiveFailures: 0, halted: false }),
+            () => 0,
+            3,
+            1,
+            0,
+            { location: { href: 'https://www.fanatical.com/en/orders/1' } },
+            state,
+        )
+
+        return { run, state }
+    }
+
+    const success = makeHarness(false)
+    await success.run
+    assert.equal(success.state.getIsRevealing(), false)
+    // refreshPaceUI (via updateRedeemButtonLabel) must see isRevealing already cleared, once.
+    assert.deepEqual(success.state.flags, [false])
+    assert.deepEqual(success.state.controls, [
+        { ids: ['fac-reveal-btn', 'fac-redeem-btn'], enabled: false },
+        { ids: ['fac-reveal-btn'], enabled: true },
+    ])
+
+    const aborted = makeHarness(true)
+    await aborted.run
+    assert.equal(aborted.state.getIsRevealing(), false)
+    assert.deepEqual(aborted.state.flags, [])
+    // Only the initial disable ran; an aborted reveal does not re-enable controls.
+    assert.deepEqual(aborted.state.controls, [
+        { ids: ['fac-reveal-btn', 'fac-redeem-btn'], enabled: false },
+    ])
+})

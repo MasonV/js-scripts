@@ -430,6 +430,27 @@ test('STEAM_KEY_RE finds a key inside surrounding text', () => {
   assert.equal('ab1cd-ef2gh-ij3kl'.match(steam.STEAM_KEY_RE), null)
 })
 
+test('STEAM_KEY_RE matches a full 5-group key without truncation', () => {
+  assert.equal(
+    'Key: AAAAA-BBBBB-CCCCC-DDDDD-EEEEE ok'.match(steam.STEAM_KEY_RE)[0],
+    'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE',
+  )
+  assert.equal('AAAAA-BBBBB-CCCCC-DDDDD-EEEEE'.match(steam.STEAM_KEY_RE)[0], 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE')
+})
+
+test('STEAM_KEY_RE rejects 4-group codes instead of partially matching', () => {
+  assert.equal('AAAAA-BBBBB-CCCCC-DDDDD'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF'.match(steam.STEAM_KEY_RE), null)
+})
+
+test('STEAM_KEY_RE rejects keys glued to word characters or hyphens', () => {
+  assert.equal('keyAAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('serial_AAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('AAAAA-BBBBB-CCCCCx'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('X-AAAAA-BBBBB-CCCCC'.match(steam.STEAM_KEY_RE), null)
+  assert.equal('AAAAA-BBBBB-CCCCC-'.match(steam.STEAM_KEY_RE), null)
+})
+
 test('steamRedeemUrl builds a registerkey URL', () => {
   assert.equal(steam.steamRedeemUrl('AAAAA-BBBBB-CCCCC'), 'steam://registerkey/AAAAA-BBBBB-CCCCC')
 })

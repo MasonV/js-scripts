@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Fanatical Autoclaim
 // @namespace    fanatical-autoclaim
-// @version      1.5.4
+// @version      1.5.7
 // @description  Bulk-reveal Steam keys on Fanatical order pages and open Steam redeem pages one at a time
 // @match        https://www.fanatical.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -557,8 +557,13 @@
     // Steam has no web redeem page a script can drive, so a key is handed to
     // the Steam client through a steam://registerkey/ URL.
 
-    // Groups of five letters/digits separated by dashes: XXXXX-XXXXX-XXXXX
-    const STEAM_KEY_RE = /\b[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b/
+    // Groups of five letters/digits separated by dashes: XXXXX-XXXXX-XXXXX,
+    // optionally followed by two more groups for 5-group retail keys. The
+    // boundary checks must exclude dashes: \b matches at a hyphen, which used
+    // to truncate AAAAA-BBBBB-CCCCC-DDDDD-EEEEE to its first three groups. They
+    // cover the same characters \b treats as word characters (letters, digits,
+    // underscore) so a key glued to surrounding text is still rejected.
+    const STEAM_KEY_RE = /(?<![A-Za-z0-9_-])[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?:-[A-Z0-9]{5}-[A-Z0-9]{5})?(?![A-Za-z0-9_-])/
 
     function steamRedeemUrl(key) {
         return `steam://registerkey/${key}`
@@ -581,7 +586,8 @@
             if (el.children.length > 3) return
             const text = el.textContent.trim()
             const match = text.match(STEAM_KEY_RE)
-            if (match && text.length < 30 && !keys.some(k => k.key === match[0])) {
+            // A 5-group key is 29 chars; allow a short label or whitespace around it.
+            if (match && text.length <= 40 && !keys.some(k => k.key === match[0])) {
                 keys.push({ key: match[0], element: el })
             }
         })
@@ -913,7 +919,6 @@
             if (isRevealAborted(startUrl)) return
 
             const collectedKeys = findSteamKeys()
-            updateRedeemButtonLabel()
 
             if (!halted) {
                 if (failed > 0) {
@@ -925,11 +930,14 @@
                     updateStatus(`Revealed ${revealed} key(s)`)
                 }
             }
-
-            setButtonsEnabled(true)
-            updateRedeemButtonLabel()
         } finally {
             isRevealing = false
+            // Restore controls only after clearing isRevealing so refreshPaceUI
+            // can re-apply the rate cap and remaining-URL checks to Redeem Next.
+            if (!isRevealAborted(startUrl)) {
+                setControlsEnabled([revealBtn], true)
+                updateRedeemButtonLabel()
+            }
         }
     }
 

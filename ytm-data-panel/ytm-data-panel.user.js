@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Data Panel
 // @namespace    ytm-data-panel
-// @version      1.1.3
+// @version      1.1.6
 // @description  Shows a data-rich floating panel on YouTube Music /watch pages — description, views, publish date, tags, and auto-detected chapters parsed from the YouTube video metadata
 // @match        *://music.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -390,17 +390,33 @@
 
 		const chapters = []
 		const lines = description.split(/\r?\n/)
-		// Matches `0:00`, `00:00`, `1:23:45`. Allows optional leading
-		// punctuation (▪ • -) and a separator (space, dash, dot) before
-		// the chapter title.
+		// Matches `0:00`, `00:00`, `1:23:45`, optionally wrapped in `(`/`)`
+		// or `[`/`]`. The opener and any closer directly after the timestamp
+		// are captured so they can be paired and so a wrapper that closes at
+		// the end of the line (`(0:00 - Intro)`) is fully stripped. A title
+		// whose own `(` does not follow an opener (e.g. `0:00 (Intro)`) keeps
+		// its parentheses.
 		const timestampRe =
-			/^[\s▪•·\-*]*((?:\d{1,2}:)?\d{1,2}:\d{2})\b[\s\-–—:.|)]*(.*)$/
+			/^[\s▪•·\-*]*([([]?)((?:\d{1,2}:)?\d{1,2}:\d{2})\b([)\]]?)(.*)$/
 
 		for (const line of lines) {
 			const m = line.match(timestampRe)
 			if (!m) continue
-			const timestamp = m[1]
-			const title = (m[2] || '').trim()
+			const opener = m[1]
+			const timestamp = m[2]
+			const closer = m[3]
+			// A closer right after the timestamp must match the opener;
+			// otherwise `(0:00] Intro` would look like a wrapped timestamp.
+			if (opener && closer && closer !== (opener === '(' ? ')' : ']')) continue
+			let title = m[4].replace(/^[\s\-–—:.|)\]]+/, '').trim()
+			// The bracket opened immediately before the timestamp wraps the
+			// whole line, so strip its matching closer at the end of the title.
+			// Skip the strip when the timestamp already consumed a closer: then
+			// the opener wrapped only the timestamp, and the title keeps its own
+			// brackets (`(0:00) Intro (Live)` must not lose the final `)`).
+			if (opener && !closer && title.endsWith(opener === '(' ? ')' : ']')) {
+				title = title.slice(0, -1).trimEnd()
+			}
 			if (!title) continue
 			const startSeconds = timestampToSeconds(timestamp)
 			if (startSeconds == null) continue
@@ -418,11 +434,20 @@
 
 	/** @returns {number|null} */
 	function timestampToSeconds(ts) {
-		const parts = ts.split(':').map((p) => parseInt(p, 10))
-		if (parts.some(Number.isNaN)) return null
-		if (parts.length === 2) return parts[0] * 60 + parts[1]
-		if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
-		return null
+		if (typeof ts !== 'string') return null
+		const parts = ts.split(':')
+		if (parts.length !== 2 && parts.length !== 3) return null
+		// Reject signs, decimals and numeric overflow rather than letting
+		// parseInt silently truncate them.
+		if (!parts.every((p) => /^\d{1,2}$/.test(p))) return null
+		// In H:MM:SS the minutes field must be zero-padded and in range.
+		if (parts.length === 3 && !/^\d{2}$/.test(parts[1])) return null
+		const nums = parts.map((p) => parseInt(p, 10))
+		const seconds = nums[nums.length - 1]
+		if (seconds >= 60) return null
+		if (parts.length === 3 && nums[1] >= 60) return null
+		if (parts.length === 2) return nums[0] * 60 + seconds
+		return nums[0] * 3600 + nums[1] * 60 + seconds
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
