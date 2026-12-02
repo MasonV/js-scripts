@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Fanatical Autoclaim
 // @namespace    fanatical-autoclaim
-// @version      1.5.5
+// @version      1.5.6
 // @description  Bulk-reveal Steam keys on Fanatical order pages and open Steam redeem pages one at a time
 // @match        https://www.fanatical.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -917,7 +917,6 @@
             if (isRevealAborted(startUrl)) return
 
             const collectedKeys = findSteamKeys()
-            updateRedeemButtonLabel()
 
             if (!halted) {
                 if (failed > 0) {
@@ -929,11 +928,14 @@
                     updateStatus(`Revealed ${revealed} key(s)`)
                 }
             }
-
-            setButtonsEnabled(true)
-            updateRedeemButtonLabel()
         } finally {
             isRevealing = false
+            // Restore controls only after clearing isRevealing so refreshPaceUI
+            // can re-apply the rate cap and remaining-URL checks to Redeem Next.
+            if (!isRevealAborted(startUrl)) {
+                setControlsEnabled([revealBtn], true)
+                updateRedeemButtonLabel()
+            }
         }
     }
 
