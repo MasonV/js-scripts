@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prime Video Filter
 // @namespace    prime-video-filter
-// @version      0.2.5
+// @version      0.2.6
 // @description  Hide Prime Video titles you can't watch with Prime, titles you've already watched, and titles below an IMDb rating you choose
 // @match        https://www.primevideo.com/*
 // @match        https://www.amazon.com/gp/video/*
@@ -165,7 +165,11 @@
 		if (/(?<!\bnot )\bincluded with (?:your )?(?:amazon )?prime\b/i.test(text)) return 'included'
 		if (/\bwatch (?:now )?with prime\b/i.test(text)) return 'included'
 		if (
-			/\b(?:rent or buy|buy or rent|available to (?:rent|buy)|rent\b.{0,12}\$|buy\b.{0,12}\$)/i.test(
+			// www.primevideo.com serves international storefronts, so a price
+			// prefix can be any of the major currency symbols or codes, or a
+			// bare decimal amount. The trailing word boundary on rent/buy keeps
+			// titles such as "Rent (2005)" and "Buy Now" from matching.
+			/\b(?:rent or buy|buy or rent|available to (?:rent|buy)|(?:rent|buy)\b.{0,12}(?:[$£€¥₹₩₽₺₴₦₱₪]|(?:R|CA|A|NZ|HK|S)\$|\b(?:USD|EUR|GBP|CAD|AUD|INR|JPY|BRL|KRW|SEK|NOK|DKK)\s*\d|(?:kr|zł)\s*\d|\d+[.,]\d{2}))/i.test(
 				text
 			) ||
 			/\b(?:free trial|start your (?:free )?trial|subscribe(?: now)?|add .{1,40} to (?:your )?prime|requires? (?:a )?subscription|channel subscription)\b/i.test(
