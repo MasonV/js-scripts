@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.7
+// @version      6.7.8
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1065,6 +1065,73 @@
     }
     return { ratingPct: null, reviews: null };
   }
+  // Scan a bundle row right-to-left for MSRP, rebundle count, and rating.
+  // Each cell descriptor is { text, isReview?, nums?, parsedReview? }; extractGame
+  // builds them from DOM cells, tests can pass plain text. The review cell is
+  // located first so an empty MSRP or Bundled cell cannot shift the scan onto the
+  // rating column and read "88%" as 88 bundles or "92.50%" as a $92.50 price.
+  function scanRowColumns(cells) {
+    const numsInCell = (cell) => {
+      if (Array.isArray(cell.nums)) return cell.nums;
+      return (String(cell.text || '').replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number);
+    };
+    const reviewOf = (cell) => cell.parsedReview || parseReviewCellText(String(cell.text || ''));
+    const reviewMarker = /\d+(?:\.\d+)?\s*%/;
+    const isReview = (cell) => (typeof cell.isReview === 'boolean'
+      ? cell.isReview
+      : reviewMarker.test(String(cell.text || '')));
+    // The Bundled column holds a bare count; reject descriptive cells such as
+    // "5 cards" or a rating cell so they are never mistaken for a bundle count.
+    const bundledCount = (cell) => {
+      const text = String(cell.text || '').replace(/,/g, '').trim();
+      const match = text.match(/^(\d+)\s*[x×]?$/i);
+      return match ? Number(match[1]) : null;
+    };
+    let reviewIndex = -1;
+    let msrpIndex = -1;
+    let msrp = null;
+    let bundledTimes = null;
+    let ratingPct = null;
+    let reviews = null;
+    for (let i = cells.length - 1; i >= 0; i--) {
+      if (!isReview(cells[i])) continue;
+      reviewIndex = i;
+      ({ ratingPct, reviews } = reviewOf(cells[i]));
+      break;
+    }
+    // MSRP is the rightmost 2-decimal price. Searching only right of the review
+    // cell keeps a review's "92.50%" from being read as a price.
+    const priceFrom = reviewIndex >= 0 ? reviewIndex + 1 : 0;
+    for (let i = cells.length - 1; i >= priceFrom; i--) {
+      const match = String(cells[i].text || '').match(/(\d+\.\d{2})(?!\s*%)/);
+      if (match) {
+        msrp = parseFloat(match[1]);
+        msrpIndex = i;
+        break;
+      }
+    }
+    if (reviewIndex >= 0) {
+      // The Bundled column sits strictly between the review and MSRP columns.
+      const bundleLimit = msrpIndex >= 0 ? msrpIndex : cells.length;
+      for (let i = reviewIndex + 1; i < bundleLimit; i++) {
+        const count = bundledCount(cells[i]);
+        if (count != null) {
+          bundledTimes = count;
+          break;
+        }
+      }
+    } else if (msrpIndex >= 0) {
+      // No review cell: the rightmost numeric cell left of MSRP is the count.
+      for (let i = msrpIndex - 1; i >= 0; i--) {
+        const count = bundledCount(cells[i]);
+        if (count != null) {
+          bundledTimes = count;
+          break;
+        }
+      }
+    }
+    return { msrp, bundledTimes, ratingPct, reviews, reviewIndex, msrpIndex };
+  }
   // ═══════════════════════════════════════
   // PURE FUNCTIONS — END
   // ═══════════════════════════════════════
@@ -1266,11 +1333,23 @@
     const titleA = tr.querySelector('a[href*="/i/"], a[href*="/game/"]');
     const title = titleA ? titleA.textContent.trim() : 'Unknown';
     const cells = [...tr.querySelectorAll('td')];
-    let msrp = null, bundledTimes = null, reviews = null, ratingPct = null;
-    let reviewCell = null;
     const numsIn = (cell) => {
       if (!cell) return [];
       return (cell.textContent.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number);
+    };
+    // A review cell carries an explicit "NN%" marker in its text or a tooltip,
+    // which is what distinguishes it from the numeric Bundled and MSRP columns.
+    const hasReviewMarker = (cell) => {
+      if (!cell) return false;
+      const marker = /\d+(?:\.\d+)?\s*%/;
+      if (marker.test(cell.textContent || '')) return true;
+      if (typeof cell.getAttribute === 'function' && marker.test(cell.getAttribute('title') || '')) return true;
+      if (typeof cell.querySelectorAll === 'function') {
+        for (const el of cell.querySelectorAll('[title]')) {
+          if (marker.test(el.getAttribute('title') || '')) return true;
+        }
+      }
+      return false;
     };
     const parseReviewCell = (cell) => {
       if (!cell) return { ratingPct: null, reviews: null };
@@ -1308,35 +1387,20 @@
       }
       return parseReviewCellText(text);
     };
-    // Walk cells right-to-left
-    let phase = 0; // 0=looking for price, 1=looking for bundled, 2=looking for reviews/rating
-    for (let i = cells.length - 1; i >= 0 && phase < 3; i--) {
-      const text = cells[i].textContent.replace(/,/g, '').trim();
-      const nums = numsIn(cells[i]);
-      if (phase === 0) {
-        const priceMatch = text.match(/(\d+\.\d{2})/);
-        if (priceMatch) {
-          msrp = parseFloat(priceMatch[1]);
-          phase = 1;
-        }
-        continue;
-      }
-      if (phase === 1) {
-        if (nums.length >= 1) {
-          bundledTimes = nums[0];
-          phase = 2;
-        }
-        continue;
-      }
-      if (phase === 2) {
-        reviewCell = cells[i];
-        ({ ratingPct, reviews } = parseReviewCell(cells[i]));
-        phase = 3;
-      }
-    }
-    // Fallback: if the phased scan didn't reach review/rating data (e.g. no MSRP
-    // column for this row), do a dedicated scan for a cell with both a rating%
-    // and review count.
+    // Locate the review column first, then fill in MSRP and Bundled from the
+    // cells around it so empty/dash cells cannot shift the scan leftwards.
+    const scan = scanRowColumns(cells.map(cell => ({
+      text: (cell.textContent || '').replace(/,/g, ''),
+      nums: numsIn(cell),
+      isReview: hasReviewMarker(cell),
+      parsedReview: parseReviewCell(cell),
+    })));
+    const { msrp, bundledTimes } = scan;
+    let { ratingPct, reviews } = scan;
+    let reviewCell = scan.reviewIndex >= 0 ? cells[scan.reviewIndex] : null;
+    // Fallback: if the scan didn't find review/rating data (e.g. the rating cell
+    // has no "%" marker), do a dedicated scan for a cell with both a rating and
+    // a review count.
     if (ratingPct == null && reviews == null) {
       for (let i = cells.length - 1; i >= 0; i--) {
         const cell = cells[i];

@@ -50,9 +50,9 @@ const sandbox = {
   safeStorageSet: (k, v) => localStore.set(k, String(v)),
 };
 vm.createContext(sandbox);
-vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
+vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, scanRowColumns, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
 const {
-  clamp01, confidenceFromReviews: confidenceFromProductionReviews, wilsonLowerBound, parseReviewCellText: parseProductionReviewCellText, classifyItem: classifyProductionItem,
+  clamp01, confidenceFromReviews: confidenceFromProductionReviews, wilsonLowerBound, parseReviewCellText: parseProductionReviewCellText, scanRowColumns, classifyItem: classifyProductionItem,
   scoreGame: scoreProductionGame, scoreColor, scoreBg, scoreTierLabel, ratingColor,
   formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost,
   computeBundleScores: computeProductionBundleScores,
@@ -589,6 +589,69 @@ describe('parseReviewCellText', () => {
     assert.deepEqual(parseReviewCellText('N/A'), { ratingPct: null, reviews: null });
     assert.deepEqual(parseReviewCellText(null), { ratingPct: null, reviews: null });
     assert.deepEqual(parseReviewCellText(undefined), { ratingPct: null, reviews: null });
+  });
+});
+
+describe('scanRowColumns', () => {
+  const row = (texts) => texts.map(text => ({ text }));
+
+  it('does not read a review rating as a bundle count when the Bundled cell is a dash', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '-', '$19.99']));
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, null);
+    assert.equal(scan.ratingPct, 88);
+    assert.equal(scan.reviews, 1234);
+    assert.equal(scan.reviewIndex, 2);
+  });
+
+  it('does not read a decimal review percentage as MSRP when the MSRP cell is empty', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '92.50% (1,234)', '-', '']));
+    assert.equal(scan.msrp, null);
+    assert.equal(scan.bundledTimes, null);
+    assert.equal(scan.ratingPct, 92.5);
+    assert.equal(scan.reviews, 1234);
+  });
+
+  it('reads a real bundle count from between the review and MSRP cells', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '3', '$19.99']));
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, 3);
+    assert.equal(scan.ratingPct, 88);
+    assert.equal(scan.reviews, 1234);
+  });
+
+  it('reads the bundle count when MSRP is a dash but Bundled is populated', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '2', '-']));
+    assert.equal(scan.msrp, null);
+    assert.equal(scan.bundledTimes, 2);
+    assert.equal(scan.ratingPct, 88);
+  });
+
+  it('uses DOM-supplied review markers and parsed review data', () => {
+    const scan = scanRowColumns([
+      { text: 'Portal 2' },
+      { text: '5 cards' },
+      { text: '88', isReview: true, parsedReview: { ratingPct: 88, reviews: 1234 } },
+      { text: '-' },
+      { text: '$19.99' },
+    ]);
+    assert.equal(scan.bundledTimes, null);
+    assert.equal(scan.ratingPct, 88);
+    assert.equal(scan.reviews, 1234);
+  });
+
+  it('does not treat a descriptive numeric cell such as "5 cards" as a bundle count', () => {
+    const scan = scanRowColumns(row(['Portal 2', '5 cards', '88% (1,234)', '-', '$19.99']));
+    assert.equal(scan.bundledTimes, null);
+  });
+
+  it('returns nulls for a row without price or rating data', () => {
+    const scan = scanRowColumns(row(['Mystery Item', '-', '-']));
+    assert.equal(scan.msrp, null);
+    assert.equal(scan.bundledTimes, null);
+    assert.equal(scan.ratingPct, null);
+    assert.equal(scan.reviews, null);
+    assert.equal(scan.reviewIndex, -1);
   });
 });
 
