@@ -24,7 +24,8 @@ const scoringLogic = between('  function scoreGame(g)', '\n  // ═════�
 const bundleCostLogic = between('  function parseBundleCostFromText(', '\n  // ═══════════════════════════════════════\n  // BUNDLE-LEVEL SCORES');
 const bundleLogic = between('  function computeBundleScores(scored, ownedSet)', '\n  // ═══════════════════════════════════════\n  // HISTOGRAM');
 const histogramLogic = between('  function buildHistogramHTML(scored)', '\n  // ═══════════════════════════════════════\n  // SETTINGS HTML');
-const currencyDefs = between('  const CURRENCY_DEFS =', '\n\n  function detectTiers');
+const tierRowLogic = between('  const ROW_GAME', '\n  function findGameRows');
+const currencyDefs = between('  const CURRENCY_DEFS =', '\n  // ═══════════════════════════════════════\n  // OWNED DETECTION FROM DOM');
 const currencyLogic = between('  function formatTierPrice(tier, currencyPref)', '\n  function collectAvailableCurrencies');
 const statsDashboardLogic = between('  function buildStatsDashboardHTML(', '\n  function renderStatsDashboard(');
 const pageVisibilityLogic = between('  function hideOriginalPage()', '\n  function setPage(mode)');
@@ -39,6 +40,7 @@ const sandbox = {
   _statsViewState: { collapsed: false, hiddenCards: [] },
   _appRefs: { ownedSet: new Set() },
   _gridState: { currency: 'USD' },
+  log: () => {},
   document: { body: { children: [] } },
   localStorage: {
     getItem: k => (localStore.has(k) ? localStore.get(k) : null),
@@ -48,11 +50,11 @@ const sandbox = {
   safeStorageSet: (k, v) => localStore.set(k, String(v)),
 };
 vm.createContext(sandbox);
-vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
+vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
 const {
   clamp01, confidenceFromReviews: confidenceFromProductionReviews, wilsonLowerBound, parseReviewCellText: parseProductionReviewCellText, classifyItem: classifyProductionItem,
   scoreGame: scoreProductionGame, scoreColor, scoreBg, scoreTierLabel, ratingColor,
-  formatBreakdown, formatTierPrice, parseBundleCostFromText, detectBundleCost,
+  formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost,
   computeBundleScores: computeProductionBundleScores,
   buildStatsDashboardHTML: buildProductionStatsDashboardHTML,
   reRenderStats, hideOriginalPage, showOriginalPage,
@@ -451,6 +453,71 @@ describe('formatTierPrice', () => {
   it('returns null when neither prices nor tier.price is present', () => {
     assert.equal(formatTierPrice({ price: null, prices: {} }, 'USD'), null);
     assert.equal(formatTierPrice({ price: undefined }, 'USD'), null);
+  });
+});
+
+describe('detectTiers currency parsing', () => {
+  function tierTable(...tierTexts) {
+    const rows = tierTexts.map(textContent => ({
+      textContent,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }));
+    return {
+      querySelector: () => null,
+      querySelectorAll: selector => (selector === 'tr' ? rows : []),
+    };
+  }
+
+  it('parses a CAD-only tier header without fabricating a USD price', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: C$14.99'));
+    assert.equal(tier.prices.USD, undefined);
+    assert.equal(tier.prices.CAD, 14.99);
+    assert.equal(tier.price, 14.99);
+    assert.equal(tier.label, 'Tier 1');
+    assert.equal(formatTierPrice(tier, 'CAD'), 'C$14.99');
+  });
+
+  it('parses an AUD-only tier header without fabricating a USD price', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: A$19.99'));
+    assert.equal(tier.prices.USD, undefined);
+    assert.equal(tier.prices.AUD, 19.99);
+    assert.equal(tier.price, 19.99);
+    assert.equal(tier.label, 'Tier 1');
+    assert.equal(formatTierPrice(tier, 'AUD'), 'A$19.99');
+  });
+
+  it('prefers the real USD price when a CAD price precedes it', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: C$14.99 / $10.99'));
+    assert.equal(tier.prices.CAD, 14.99);
+    assert.equal(tier.prices.USD, 10.99);
+    assert.equal(tier.price, 10.99);
+    assert.equal(tier.label, 'Tier 1');
+    assert.equal(formatTierPrice(tier, 'USD'), '$10.99');
+    assert.equal(formatTierPrice(tier, 'CAD'), 'C$14.99');
+  });
+
+  it('still parses a plain USD tier header', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: $10.99'));
+    assert.equal(tier.prices.USD, 10.99);
+    assert.equal(tier.price, 10.99);
+  });
+
+  it('parses a US$ tier header as USD', () => {
+    const [tier] = detectTiers(tierTable('Tier 1: US$10.99'));
+    assert.equal(tier.prices.USD, 10.99);
+    assert.equal(tier.price, 10.99);
+    assert.equal(formatTierPrice(tier, 'USD'), '$10.99');
+  });
+
+  it('does not read NZ$ or HK$ tier headers as USD', () => {
+    const [nzTier] = detectTiers(tierTable('Tier 1: NZ$19.99'));
+    assert.equal(nzTier.prices.USD, undefined);
+    assert.equal(nzTier.price, null);
+
+    const [hkTier] = detectTiers(tierTable('Tier 1: HK$99.99'));
+    assert.equal(hkTier.prices.USD, undefined);
+    assert.equal(hkTier.price, null);
   });
 });
 

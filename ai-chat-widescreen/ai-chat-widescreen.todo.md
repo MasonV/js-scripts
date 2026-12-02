@@ -2,6 +2,12 @@
 
 ## Done
 
+- [x] **Stock width measured from the script's own override** `bug`
+  - On ChatGPT the thread and composer sizes come from `--thread-content-max-width`, which `bootEarly()` overrides at document-start. `tagFrom()` then read the widened value as the site's stock width: above 1400px it claimed nothing (so "Match the input box" off did nothing and the panel warned spuriously), and below it pinned the composer to the widened width.
+  - The tagging passes now run with the dynamic sheet disabled, so `getComputedStyle()` reports the site's real cap, then the sheet is restored before rendering. The window is inside one JS task, so nothing paints in between. Pausing goes through `sheet.disabled` (with the element property as a fallback) because the element's `disabled` is an expando on engines that lack the IDL attribute.
+  - Still needs a real browser run on chatgpt.com at both >1400px and <=1400px viewports — the DOM path has no unit test.
+  - Completed: 2026-12-02 (v1.1.4)
+
 - [x] **Wide tables stayed clipped on Gemini** `bug`
   - The engine only ever walked *up* from a message anchor, so a constraint below the anchor — Gemini pinches its own table wrapper — was invisible to it: the column widened and the table stayed cut off mid-word inside it. Added a second pass that walks down to `table` / `pre` inside a widened message and back up to the column, freeing whatever is holding the content in.
   - Detection is by symptom (`scrollWidth > clientWidth`), not by selector or property, so it covers a wrapper capped by `max-width`, one given a fixed width inline by the app's own JS, and a flex item that won't grow — all three are covered by tests. A table that already fits is left untouched, so narrow tables are not stretched.

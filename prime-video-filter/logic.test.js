@@ -110,8 +110,22 @@ test('classifyEntitlement: rent, buy, channels and trials are paid', () => {
 	assert.equal(L.classifyEntitlement('Not included with your Prime'), 'paid')
 })
 
+test('classifyEntitlement: non-dollar storefront prices are paid', () => {
+	assert.equal(L.classifyEntitlement('Rent £3.49'), 'paid')
+	assert.equal(L.classifyEntitlement('Buy €9.99'), 'paid')
+	assert.equal(L.classifyEntitlement('Rent ₹149'), 'paid')
+	assert.equal(L.classifyEntitlement('Buy ¥1,200'), 'paid')
+	assert.equal(L.classifyEntitlement('Rent CA$4.99'), 'paid')
+	assert.equal(L.classifyEntitlement('Buy GBP 7.99'), 'paid')
+	assert.equal(L.classifyEntitlement('Rent kr 49'), 'paid')
+	assert.equal(L.classifyEntitlement('Rent 3,49'), 'paid')
+})
+
 test('classifyEntitlement: titles alone are not labels', () => {
 	assert.equal(L.classifyEntitlement('Rent'), null)
+	assert.equal(L.classifyEntitlement('Rent (2005)'), null)
+	assert.equal(L.classifyEntitlement('Buy Now'), null)
+	assert.equal(L.classifyEntitlement('Rent-a-Pal'), null)
 	assert.equal(L.classifyEntitlement('The Subscriber'), null)
 	assert.equal(L.classifyEntitlement(''), null)
 	assert.equal(L.classifyEntitlement(undefined), null)
@@ -172,6 +186,15 @@ test('hideReason: unrated hides only when asked and only once settled', () => {
 	assert.equal(L.hideReason(none, ALL_ON), null)
 	assert.equal(L.hideReason(pending, { ...ALL_ON, hideUnrated: true }), null)
 	assert.equal(L.hideReason(none, { ...ALL_ON, hideUnrated: true }), 'unrated')
+})
+
+test('hideReason: failed or halted lookups stay unknown, not unrated', () => {
+	// readRating reports failed, halted and keyless lookups as unsettled, so
+	// they must never reach the confirmed-unrated branch.
+	const unknown = { ...UNKNOWN, rating: null, ratingSettled: false }
+	const ON = { ...ALL_ON, hideUnrated: true }
+	assert.equal(L.hideReason(unknown, ON), null)
+	assert.equal(L.hideReason({ ...unknown, ratingSettled: true }, ON), 'unrated')
 })
 
 test('isRatingFresh: misses expire sooner than hits', () => {

@@ -25,6 +25,7 @@ function loadYtMusicRedirectLogic() {
 			extractVideoDetailsFromPlayerResponse,
 			isMusicFromPlayerResponse,
 			parsePlayerResponseFromHtml,
+			decideRedirectAction,
 		};
 	`)
 	return factory()
@@ -35,6 +36,7 @@ const {
 	extractVideoDetailsFromPlayerResponse,
 	isMusicFromPlayerResponse,
 	parsePlayerResponseFromHtml,
+	decideRedirectAction,
 } = loadYtMusicRedirectLogic()
 
 describe('getVideoId', () => {
@@ -77,8 +79,43 @@ describe('isMusicFromPlayerResponse & extractVideoDetailsFromPlayerResponse', ()
 	})
 })
 
-describe('parsePlayerResponseFromHtml', () => {
-	test('parses category, channelId, and author from watch page HTML', () => {
+describe('decideRedirectAction', () => {
+	test('returns none for blocked channels so stale UI is cleared', () => {
+		assert.equal(
+			decideRedirectAction({ category: 'Gaming', channelId: 'chB', channelBlocked: true, channelInList: false }),
+			'none'
+		)
+		// Blocklist wins even when the channel is also in the auto-redirect list.
+		assert.equal(
+			decideRedirectAction({ category: null, channelId: 'chB', channelBlocked: true, channelInList: true }),
+			'none'
+		)
+	})
+
+	test('returns redirect for allowlisted channels and Music category', () => {
+		assert.equal(
+			decideRedirectAction({ category: 'Gaming', channelId: 'ch1', channelBlocked: false, channelInList: true }),
+			'redirect'
+		)
+		assert.equal(
+			decideRedirectAction({ category: 'Music', channelId: 'ch2', channelBlocked: false, channelInList: false }),
+			'redirect'
+		)
+	})
+
+	test('returns button for unknown details or ordinary non-music videos', () => {
+		assert.equal(
+			decideRedirectAction({ category: null, channelId: null, channelBlocked: false, channelInList: false }),
+			'button'
+		)
+		assert.equal(
+			decideRedirectAction({ category: 'Gaming', channelId: 'ch3', channelBlocked: false, channelInList: false }),
+			'button'
+		)
+	})
+})
+
+describe('parsePlayerResponseFromHtml', () => {	test('parses category, channelId, and author from watch page HTML', () => {
 		const html = '<script>var ytInitialPlayerResponse = {"videoDetails":{"channelId":"UC123","author":"Synth Artist"},"microformat":{"playerMicroformatRenderer":{"category":"Music"}}};</script>'
 		assert.deepEqual(parsePlayerResponseFromHtml(html), {
 			category: 'Music',
