@@ -21,7 +21,13 @@ function loadYtMusicRedirectLogic() {
 		"use strict";
 		${slice}
 		return {
+			isYouTubeMusicHost,
 			getVideoId,
+			getChannelIdFromPath,
+			mergeChannelMaps,
+			isSkipOnceValid,
+			sortChannelEntries,
+			getChannelRedirectStatus,
 			extractVideoDetailsFromPlayerResponse,
 			mergeVideoDetails,
 			hasUsableVideoDetails,
@@ -34,7 +40,13 @@ function loadYtMusicRedirectLogic() {
 }
 
 const {
+	isYouTubeMusicHost,
 	getVideoId,
+	getChannelIdFromPath,
+	mergeChannelMaps,
+	isSkipOnceValid,
+	sortChannelEntries,
+	getChannelRedirectStatus,
 	extractVideoDetailsFromPlayerResponse,
 	mergeVideoDetails,
 	hasUsableVideoDetails,
@@ -197,5 +209,84 @@ describe('parsePlayerResponseFromHtml', () => {	test('parses category, channelId
 			channelId: 'UC2',
 			channelName: 'Say "Hi"',
 		})
+	})
+})
+
+describe('YouTube Music host and path helpers', () => {
+	test('isYouTubeMusicHost matches only music.youtube.com', () => {
+		assert.equal(isYouTubeMusicHost('music.youtube.com'), true)
+		assert.equal(isYouTubeMusicHost('www.youtube.com'), false)
+		assert.equal(isYouTubeMusicHost('youtube.com'), false)
+	})
+
+	test('getChannelIdFromPath extracts channel IDs from /channel/ paths', () => {
+		assert.equal(getChannelIdFromPath('/channel/UC123abc'), 'UC123abc')
+		assert.equal(getChannelIdFromPath('/channel/UC123abc/releases'), 'UC123abc')
+		assert.equal(getChannelIdFromPath('/watch'), null)
+		assert.equal(getChannelIdFromPath('/'), null)
+	})
+})
+
+describe('shared storage and skip-once helpers', () => {
+	test('mergeChannelMaps preserves existing GM entries while importing local-only entries', () => {
+		const local = {
+			UC1: { name: 'Old Local Name', addedAt: 100 },
+			UC2: { name: 'Local Only', addedAt: 200 },
+		}
+		const gm = {
+			UC1: { name: 'Updated GM Name', addedAt: 300 },
+			UC3: { name: 'GM Only', addedAt: 400 },
+		}
+		assert.deepEqual(mergeChannelMaps(local, gm), {
+			UC1: { name: 'Updated GM Name', addedAt: 300 },
+			UC2: { name: 'Local Only', addedAt: 200 },
+			UC3: { name: 'GM Only', addedAt: 400 },
+		})
+		assert.deepEqual(mergeChannelMaps(null, gm), gm)
+		assert.deepEqual(mergeChannelMaps(local, null), local)
+	})
+
+	test('isSkipOnceValid validates matching videoId and unexpired timestamp', () => {
+		const entry = { videoId: 'vid1', expiresAt: 5000 }
+		assert.equal(isSkipOnceValid(entry, 'vid1', 4999), true)
+		assert.equal(isSkipOnceValid(entry, 'vid1', 5000), false)
+		assert.equal(isSkipOnceValid(entry, 'vid2', 1000), false)
+		assert.equal(isSkipOnceValid(null, 'vid1', 1000), false)
+	})
+
+	test('sortChannelEntries orders newest-first then alphabetically by name', () => {
+		const map = {
+			UC1: { name: 'Zebra', addedAt: 100 },
+			UC2: { name: 'Alpha', addedAt: 200 },
+			UC3: { name: 'Beta', addedAt: 100 },
+			UC4: { addedAt: 50 },
+			UC5: null,
+		}
+		assert.deepEqual(sortChannelEntries(map), [
+			{ channelId: 'UC2', name: 'Alpha', addedAt: 200 },
+			{ channelId: 'UC3', name: 'Beta', addedAt: 100 },
+			{ channelId: 'UC1', name: 'Zebra', addedAt: 100 },
+			{ channelId: 'UC4', name: 'UC4', addedAt: 50 },
+		])
+		assert.deepEqual(sortChannelEntries(null), [])
+	})
+
+	test('getChannelRedirectStatus prioritizes blocked, then auto, then music, then manual', () => {
+		assert.equal(
+			getChannelRedirectStatus({ category: 'Music', channelBlocked: true, channelInList: true }),
+			'blocked'
+		)
+		assert.equal(
+			getChannelRedirectStatus({ category: 'Gaming', channelBlocked: false, channelInList: true }),
+			'auto'
+		)
+		assert.equal(
+			getChannelRedirectStatus({ category: 'Music', channelBlocked: false, channelInList: false }),
+			'music'
+		)
+		assert.equal(
+			getChannelRedirectStatus({ category: 'Gaming', channelBlocked: false, channelInList: false }),
+			'manual'
+		)
 	})
 })
