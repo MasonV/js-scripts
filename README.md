@@ -295,16 +295,17 @@ A userscript for [Odoo](https://www.odoo.com) that converts HEIC/HEIF images to 
 
 ### `yt-music-redirect/`
 
-A userscript for [YouTube](https://www.youtube.com) that opens music videos in [YouTube Music](https://music.youtube.com), with per-channel redirect controls.
+A userscript for [YouTube](https://www.youtube.com) and [YouTube Music](https://music.youtube.com) that opens music videos in YouTube Music, with per-channel redirect controls and management on both sites.
 
 **Features:**
 
 - Detects videos categorized as "Music" via YouTube's embedded player response
 - Redirects to the equivalent YouTube Music URL (`music.youtube.com/watch?v=...`)
-- Handles both initial page loads and YouTube's SPA client-side navigation
+- Runs on both `www.youtube.com` and `music.youtube.com` with shared channel preferences (`GM_getValue` / `GM_setValue`)
+- Handles both initial page loads and SPA client-side navigation / queue updates
 - Fallback fetch for cases where the player response is stale after navigation
-- Per-channel auto-redirect allowlist and blocklist; blocked channels show “Not a music channel” instead of redirect controls
-- Floating `♫` menu for manual opening in YouTube Music and managing channel preferences
+- Per-channel auto-redirect and exclude lists — stop auto-redirecting, exclude Music-category channels, or remove saved channel rules directly from YouTube Music or YouTube via **Manage channels**
+- **Watch on YouTube** button on YouTube Music `/watch` pages with a one-shot skip so YouTube won't bounce the video right back
 
 **Install / download:**
 

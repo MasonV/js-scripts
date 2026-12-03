@@ -1,14 +1,17 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.4.6
-// @description  Automatically redirects YouTube music videos to YouTube Music
+// @version      1.5.0
+// @description  Automatically redirects YouTube music videos to YouTube Music, with channel redirect management on both YouTube and YouTube Music
 // @match        *://www.youtube.com/*
+// @match        *://music.youtube.com/*
 // @homepageURL  https://github.com/MasonV/js-scripts
 // @supportURL   https://github.com/MasonV/js-scripts/issues
 // @updateURL    https://raw.githubusercontent.com/MasonV/js-scripts/main/yt-music-redirect/yt-music-redirect.meta.js
 // @downloadURL  https://raw.githubusercontent.com/MasonV/js-scripts/main/yt-music-redirect/yt-music-redirect.user.js
 // @grant        GM_addStyle
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      raw.githubusercontent.com
@@ -27,11 +30,16 @@
 		typeof GM_info !== 'undefined' && GM_info.script?.version
 			? GM_info.script.version
 			: '__DEV__'
+	const YOUTUBE_URL_BASE = 'https://www.youtube.com/watch?v='
 	const MUSIC_URL_BASE = 'https://music.youtube.com/watch?v='
 	const MAX_POLL_ATTEMPTS = 30
+	const YTM_POLL_ATTEMPTS = 15
 	const POLL_INTERVAL_MS = 200
+	const SKIP_ONCE_TTL_MS = 30 * 1000
 	const CHANNEL_LIST_KEY = 'yt_music_redirect_channels_v1'
 	const CHANNEL_BLOCKLIST_KEY = 'yt_music_redirect_blocklist_v1'
+	const SKIP_ONCE_KEY = 'yt_music_redirect_skip_once_v1'
+	const MIGRATION_FLAG_KEY = 'yt_music_redirect_gm_migrated_v1'
 
 	// ═══════════════════════════════════════════════════════════════════
 	//  LOGGING
@@ -232,76 +240,238 @@
 	// </update-check>
 
 	// ═══════════════════════════════════════════════════════════════════
-	//  CHANNEL LIST
+	//  SHARED STORAGE & CHANNEL PREFERENCES
 	// ═══════════════════════════════════════════════════════════════════
 
-	/** @returns {Object<string, {name: string, addedAt: number}>} */
-	function getChannelList() {
+	function readStoredValue(key, fallback) {
 		try {
-			return JSON.parse(localStorage.getItem(CHANNEL_LIST_KEY)) || {}
+			if (typeof GM_getValue === 'function') {
+				return GM_getValue(key, fallback)
+			}
+			const raw = localStorage.getItem(key)
+			return raw == null ? fallback : JSON.parse(raw)
 		} catch {
-			return {}
+			return fallback
 		}
 	}
 
+	function writeStoredValue(key, value) {
+		try {
+			if (typeof GM_setValue === 'function') {
+				GM_setValue(key, value)
+				return
+			}
+			if (value == null) localStorage.removeItem(key)
+			else localStorage.setItem(key, JSON.stringify(value))
+		} catch (e) {
+			warn(`Failed to save ${key}:`, e)
+		}
+	}
+
+	function readStoredMap(key) {
+		const val = readStoredValue(key, null)
+		if (val && typeof val === 'object' && !Array.isArray(val)) return val
+		if (typeof val === 'string') {
+			try {
+				const parsed = JSON.parse(val)
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+			} catch {
+				return {}
+			}
+		}
+		return {}
+	}
+
+	function writeStoredMap(key, map) {
+		writeStoredValue(key, map && typeof map === 'object' ? map : {})
+	}
+
+	/**
+	 * One-time migration from per-origin localStorage (used up to v1.4.6 on
+	 * www.youtube.com) into Tampermonkey's cross-origin GM storage so lists
+	 * stay in sync with music.youtube.com.
+	 */
+	function migrateLocalStorageToGm() {
+		if (typeof GM_getValue !== 'function' || typeof GM_setValue !== 'function') return
+		try {
+			if (localStorage.getItem(MIGRATION_FLAG_KEY) === '1') return
+
+			let migratedAny = false
+			for (const key of [CHANNEL_LIST_KEY, CHANNEL_BLOCKLIST_KEY]) {
+				const raw = localStorage.getItem(key)
+				if (!raw) continue
+				let localMap = null
+				try {
+					localMap = JSON.parse(raw)
+				} catch {
+					localMap = null
+				}
+				if (localMap && typeof localMap === 'object' && Object.keys(localMap).length > 0) {
+					const gmMap = readStoredMap(key)
+					writeStoredMap(key, mergeChannelMaps(localMap, gmMap))
+					migratedAny = true
+				}
+			}
+
+			localStorage.setItem(MIGRATION_FLAG_KEY, '1')
+			if (migratedAny) {
+				log('Migrated channel preferences from localStorage to shared script storage')
+			}
+		} catch (e) {
+			warn('Failed to migrate localStorage preferences:', e)
+		}
+	}
+
+	/** @returns {Object<string, {name: string, addedAt: number}>} */
+	function getChannelList() {
+		return readStoredMap(CHANNEL_LIST_KEY)
+	}
+
 	function saveChannelList(list) {
-		localStorage.setItem(CHANNEL_LIST_KEY, JSON.stringify(list))
+		writeStoredMap(CHANNEL_LIST_KEY, list)
 	}
 
 	function isChannelInList(channelId) {
-		return channelId in getChannelList()
+		return Boolean(channelId && channelId in getChannelList())
 	}
 
 	function addChannel(channelId, channelName) {
+		if (!channelId) return
 		const list = getChannelList()
-		list[channelId] = { name: channelName, addedAt: Date.now() }
+		list[channelId] = { name: channelName || list[channelId]?.name || channelId, addedAt: Date.now() }
 		saveChannelList(list)
-		log(`Added channel "${channelName}" (${channelId}) to auto-redirect list`)
+		if (isChannelBlocked(channelId)) {
+			unblockChannel(channelId)
+		}
+		log(`Added channel "${list[channelId].name}" (${channelId}) to auto-redirect list`)
 	}
 
 	function removeChannel(channelId) {
+		if (!channelId) return
 		const list = getChannelList()
 		const name = list[channelId]?.name
 		delete list[channelId]
 		saveChannelList(list)
-		log(`Removed channel "${name}" (${channelId}) from auto-redirect list`)
+		log(`Removed channel "${name || channelId}" (${channelId}) from auto-redirect list`)
 	}
 
-	// ═══════════════════════════════════════════════════════════════════
-	//  CHANNEL BLOCKLIST (not-music channels)
-	// ═══════════════════════════════════════════════════════════════════
-
 	function getBlocklist() {
-		try {
-			return JSON.parse(localStorage.getItem(CHANNEL_BLOCKLIST_KEY)) || {}
-		} catch {
-			return {}
-		}
+		return readStoredMap(CHANNEL_BLOCKLIST_KEY)
 	}
 
 	function saveBlocklist(list) {
-		localStorage.setItem(CHANNEL_BLOCKLIST_KEY, JSON.stringify(list))
+		writeStoredMap(CHANNEL_BLOCKLIST_KEY, list)
 	}
 
 	function isChannelBlocked(channelId) {
-		return channelId in getBlocklist()
+		return Boolean(channelId && channelId in getBlocklist())
 	}
 
 	function blockChannel(channelId, channelName) {
+		if (!channelId) return
 		const list = getBlocklist()
-		list[channelId] = { name: channelName, addedAt: Date.now() }
+		list[channelId] = { name: channelName || list[channelId]?.name || channelId, addedAt: Date.now() }
 		saveBlocklist(list)
-		log(`Blocked channel "${channelName}" (${channelId}) — will not show redirect`)
+		if (isChannelInList(channelId)) {
+			removeChannel(channelId)
+		}
+		log(`Excluded channel "${list[channelId].name}" (${channelId}) from redirects`)
+	}
+
+	function unblockChannel(channelId) {
+		if (!channelId) return
+		const list = getBlocklist()
+		const name = list[channelId]?.name
+		delete list[channelId]
+		saveBlocklist(list)
+		log(`Removed channel "${name || channelId}" (${channelId}) from excluded list`)
+	}
+
+	function getChannelDisplayName(channelId, fallbackName) {
+		if (fallbackName) return fallbackName
+		if (!channelId) return null
+		return getChannelList()[channelId]?.name || getBlocklist()[channelId]?.name || null
+	}
+
+	function setSkipOnce(videoId) {
+		if (!videoId) return
+		writeStoredValue(SKIP_ONCE_KEY, {
+			videoId,
+			expiresAt: Date.now() + SKIP_ONCE_TTL_MS,
+		})
+	}
+
+	function consumeSkipOnce(videoId) {
+		if (!videoId) return false
+		const entry = readStoredValue(SKIP_ONCE_KEY, null)
+		if (!isSkipOnceValid(entry, videoId)) return false
+		writeStoredValue(SKIP_ONCE_KEY, null)
+		return true
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
 	//  PURE LOGIC
 	// ═══════════════════════════════════════════════════════════════════
 
+	function isYouTubeMusicHost(hostname = window.location.hostname) {
+		return hostname === 'music.youtube.com'
+	}
+
 	/** @returns {string|null} Video ID from a query string */
 	function getVideoId(search = window.location.search) {
 		const params = new URLSearchParams(search)
 		return params.get('v')
+	}
+
+	/** @returns {string|null} Channel ID from a /channel/<id> pathname */
+	function getChannelIdFromPath(pathname = window.location.pathname) {
+		const match = String(pathname || '').match(/^\/channel\/([^/?#]+)/)
+		return match ? match[1] : null
+	}
+
+	/**
+	 * Merges legacy localStorage entries into GM storage, letting existing GM
+	 * entries win so removals or edits made on music.youtube.com are preserved.
+	 */
+	function mergeChannelMaps(localMap, gmMap) {
+		const safeLocal = localMap && typeof localMap === 'object' && !Array.isArray(localMap) ? localMap : {}
+		const safeGm = gmMap && typeof gmMap === 'object' && !Array.isArray(gmMap) ? gmMap : {}
+		return { ...safeLocal, ...safeGm }
+	}
+
+	function isSkipOnceValid(skipEntry, videoId, now = Date.now()) {
+		if (!skipEntry || typeof skipEntry !== 'object' || !videoId) return false
+		return (
+			skipEntry.videoId === videoId &&
+			typeof skipEntry.expiresAt === 'number' &&
+			skipEntry.expiresAt > now
+		)
+	}
+
+	/**
+	 * Returns channel map entries sorted newest-first, then alphabetically by name.
+	 * @returns {Array<{channelId: string, name: string, addedAt: number}>}
+	 */
+	function sortChannelEntries(map) {
+		if (!map || typeof map !== 'object' || Array.isArray(map)) return []
+		return Object.entries(map)
+			.filter(([channelId, info]) => Boolean(channelId) && info && typeof info === 'object')
+			.map(([channelId, info]) => ({
+				channelId,
+				name: info.name || channelId,
+				addedAt: typeof info.addedAt === 'number' ? info.addedAt : 0,
+			}))
+			.sort((a, b) => {
+				if (b.addedAt !== a.addedAt) return b.addedAt - a.addedAt
+				return a.name.localeCompare(b.name)
+			})
+	}
+
+	function getChannelRedirectStatus({ category, channelBlocked, channelInList }) {
+		if (channelBlocked) return 'blocked'
+		if (channelInList) return 'auto'
+		if (category === 'Music') return 'music'
+		return 'manual'
 	}
 
 	function extractVideoDetailsFromPlayerResponse(resp, expectedVideoId) {
@@ -311,20 +481,18 @@
 		// it as a match would make getVideoDetails accept stale SPA navigation data.
 		if (!vd.videoId) return null
 		if (expectedVideoId && vd.videoId !== expectedVideoId) return null
+		const mf = resp.microformat?.playerMicroformatRenderer
 		// YouTube moved category out of videoDetails into microformat at some point;
 		// fall back through both locations.
-		const category =
-			resp.microformat?.playerMicroformatRenderer?.category ||
-			vd.category ||
-			null
-		const channelId = vd.channelId || null
+		const category = mf?.category || vd.category || null
+		const channelId = vd.channelId || mf?.externalChannelId || null
 		// Neither field means the response carries nothing usable yet; returning
 		// an object here would short-circuit polling and the HTML fallback.
 		if (!category && !channelId) return null
 		return {
 			category,
 			channelId,
-			channelName: vd.author || null,
+			channelName: vd.author || mf?.ownerChannelName || null,
 		}
 	}
 
@@ -405,11 +573,16 @@
 	function getVideoDetails(videoId) {
 		// unsafeWindow needed because GM_xmlhttpRequest grant puts us in sandbox
 		const pageDoc = unsafeWindow.document || document
-		const liveResp = pageDoc.getElementById('movie_player')?.getPlayerResponse?.()
-		// Merge instead of short-circuiting: liveResp may lack microformat
+		const movieResp = pageDoc.getElementById('movie_player')?.getPlayerResponse?.()
+		const ytmResp = pageDoc.querySelector('ytmusic-player')?.playerApi?.getPlayerResponse?.()
+		// Merge instead of short-circuiting: live responses may lack microformat
 		// (category) while ytInitialPlayerResponse has it for the same video.
+		const liveDetails = mergeVideoDetails(
+			extractVideoDetailsFromPlayerResponse(movieResp, videoId),
+			extractVideoDetailsFromPlayerResponse(ytmResp, videoId)
+		)
 		return mergeVideoDetails(
-			extractVideoDetailsFromPlayerResponse(liveResp, videoId),
+			liveDetails,
 			extractVideoDetailsFromPlayerResponse(unsafeWindow.ytInitialPlayerResponse, videoId)
 		)
 	}
@@ -448,7 +621,16 @@
 
 	function redirectToMusic(videoId) {
 		log(`Redirecting ${videoId} to YouTube Music`)
-		window.location.replace(`${MUSIC_URL_BASE}${videoId}`)
+		window.location.replace(`${MUSIC_URL_BASE}${encodeURIComponent(videoId)}`)
+	}
+
+	function openOnYouTube(videoId, shouldBypassOnce) {
+		if (!videoId) return
+		if (shouldBypassOnce) {
+			setSkipOnce(videoId)
+		}
+		log(`Opening ${videoId} on YouTube`)
+		window.location.assign(`${YOUTUBE_URL_BASE}${encodeURIComponent(videoId)}`)
 	}
 
 	/**
@@ -466,7 +648,7 @@
 		})
 
 		if (action === 'none') {
-			log(`Channel "${channelName}" is blocked — skipping redirect UI`)
+			log(`Channel "${channelName}" is excluded — skipping redirect UI`)
 			// Defensive: the button from the previous SPA-navigated video may
 			// still be mounted with a stale videoId closure.
 			removeRedirectButton()
@@ -475,13 +657,18 @@
 
 		if (!category && !channelId) {
 			warn(`Could not determine details for ${videoId}`)
-			injectRedirectButton(videoId, null, null)
+			injectRedirectButton({ isYtm: false, videoId, channelId: null, channelName: null, category: null })
 			return
 		}
 
 		log(`${videoId} — category: "${category}", channel: "${channelName}"`)
 
 		if (action === 'redirect') {
+			if (consumeSkipOnce(videoId)) {
+				log(`Skipping auto-redirect once for ${videoId} (opened from YT Music)`)
+				injectRedirectButton({ isYtm: false, videoId, channelId, channelName, category })
+				return
+			}
 			if (channelId && isChannelInList(channelId)) {
 				log(`Channel "${channelName}" is in auto-redirect list`)
 			}
@@ -490,7 +677,7 @@
 		}
 
 		// Not auto-redirecting — show manual button
-		injectRedirectButton(videoId, channelId, channelName)
+		injectRedirectButton({ isYtm: false, videoId, channelId, channelName, category })
 	}
 
 	function handleWatch() {
@@ -539,19 +726,115 @@
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
+	//  YT MUSIC ROUTE HANDLING
+	// ═══════════════════════════════════════════════════════════════════
+
+	let ytmDismissedRouteKey = null
+
+	function getYtmRouteKey(videoId) {
+		return videoId ? `watch:${videoId}` : `path:${window.location.pathname}`
+	}
+
+	function handleYtmRoute() {
+		cancelPoll()
+		const isWatch = window.location.pathname === '/watch'
+		const videoId = isWatch ? getVideoId() : null
+		const routeKey = getYtmRouteKey(videoId)
+
+		if (ytmDismissedRouteKey === routeKey) return
+		if (ytmDismissedRouteKey && ytmDismissedRouteKey !== routeKey) {
+			ytmDismissedRouteKey = null
+		}
+
+		if (videoId) {
+			const details = getVideoDetails(videoId)
+			updateOrMountYtmUi(videoId, details)
+			if (!details?.channelId || !details?.category) {
+				activePollVideoId = videoId
+				pollYtmDetails(videoId, YTM_POLL_ATTEMPTS)
+			}
+			return
+		}
+
+		const pathChannelId = getChannelIdFromPath()
+		const channelName = pathChannelId ? getChannelDisplayName(pathChannelId, null) : null
+		updateOrMountYtmUi(null, pathChannelId ? { category: null, channelId: pathChannelId, channelName } : null)
+	}
+
+	function pollYtmDetails(videoId, remaining) {
+		if (activePollVideoId !== videoId || getVideoId() !== videoId) return
+		const details = getVideoDetails(videoId)
+		if (details?.channelId && details?.category) {
+			updateOrMountYtmUi(videoId, details)
+			return
+		}
+		if (details?.channelId && remaining === YTM_POLL_ATTEMPTS) {
+			updateOrMountYtmUi(videoId, details)
+		}
+		if (remaining <= 0) {
+			if (details) updateOrMountYtmUi(videoId, details)
+			return
+		}
+		pollTimer = setTimeout(() => {
+			pollTimer = null
+			pollYtmDetails(videoId, remaining - 1)
+		}, POLL_INTERVAL_MS)
+	}
+
+	function updateOrMountYtmUi(videoId, details) {
+		const channelId = details?.channelId || null
+		const channelName = getChannelDisplayName(channelId, details?.channelName || null)
+		const category = details?.category || null
+		const dropdown = document.getElementById(DROPDOWN_ID)
+		const isOpen = Boolean(dropdown && dropdown.classList.contains('ytmr-visible'))
+
+		if (
+			uiContext &&
+			uiContext.isYtm &&
+			uiContext.videoId === videoId &&
+			uiContext.channelId === channelId &&
+			uiContext.channelName === channelName &&
+			uiContext.category === category &&
+			document.getElementById(MENU_BTN_ID)
+		) {
+			return
+		}
+
+		const sameVideoOpenInManage =
+			isOpen &&
+			uiView === 'manage' &&
+			uiContext &&
+			uiContext.isYtm &&
+			uiContext.videoId === videoId
+
+		if (sameVideoOpenInManage) {
+			uiContext = { isYtm: true, videoId, channelId, channelName, category }
+			updateMenuButtonAppearance()
+			return
+		}
+
+		injectRedirectButton(
+			{ isYtm: true, videoId, channelId, channelName, category },
+			{ preserveOpen: isOpen }
+		)
+	}
+
+	// ═══════════════════════════════════════════════════════════════════
 	//  UI
 	// ═══════════════════════════════════════════════════════════════════
 
 	const MENU_BTN_ID = 'ytmr-menu-btn'
 	const DROPDOWN_ID = 'ytmr-dropdown'
 	let stylesInjected = false
+	let uiContext = null
+	let uiView = 'main'
 
 	function injectStyles() {
 		if (stylesInjected) return
 		stylesInjected = true
 
 		GM_addStyle(`
-			/* ── Floating icon button (fixed, below masthead) ── */
+			/* ── Floating pill button (fixed, below masthead) ── */
 			#${MENU_BTN_ID} {
 				position: fixed;
 				top: 72px;
@@ -559,31 +842,53 @@
 				z-index: 2147483647;
 				display: inline-flex;
 				align-items: center;
-				justify-content: center;
-				width: 40px;
-				height: 40px;
-				border: none;
-				border-radius: 50%;
-				background: rgba(0, 0, 0, 0.55);
-				color: #fff;
-				font-size: 20px;
+				gap: 6px;
+				height: 34px;
+				padding: 0 12px;
+				border: 1px solid rgba(255, 255, 255, 0.16);
+				border-radius: 999px;
+				background: rgba(15, 15, 15, 0.88);
+				backdrop-filter: blur(8px);
+				-webkit-backdrop-filter: blur(8px);
+				color: #e6e6e6;
+				font-family: 'YouTube Sans', 'Roboto', sans-serif;
+				font-size: 13px;
+				font-weight: 500;
 				line-height: 1;
 				cursor: pointer;
-				transition: background 0.15s;
+				box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+				transition: background 0.15s, border-color 0.15s, color 0.15s;
 				user-select: none;
 			}
 			#${MENU_BTN_ID}:hover {
-				background: rgba(0, 0, 0, 0.75);
+				background: rgba(35, 35, 35, 0.95);
+				border-color: rgba(255, 255, 255, 0.3);
 			}
 			#${MENU_BTN_ID}.ytmr-open {
-				background: rgba(0, 0, 0, 0.85);
+				background: rgba(40, 40, 40, 0.98);
+				border-color: rgba(255, 255, 255, 0.35);
+			}
+			#${MENU_BTN_ID}.ytmr-btn-auto {
+				border-color: rgba(144, 238, 144, 0.45);
+				color: #90ee90;
+			}
+			#${MENU_BTN_ID}.ytmr-btn-blocked {
+				color: #b0b0b0;
+			}
+			#${MENU_BTN_ID} .ytmr-btn-icon {
+				font-size: 15px;
+				line-height: 1;
+			}
+			#${MENU_BTN_ID} .ytmr-btn-label {
+				line-height: 1;
 			}
 
 			/* ── Dropdown menu (body-level, fixed positioned) ── */
 			#${DROPDOWN_ID} {
 				display: none;
 				position: fixed;
-				min-width: 240px;
+				min-width: 270px;
+				max-width: 340px;
 				background: #282828;
 				border: 1px solid #444;
 				border-radius: 12px;
@@ -597,10 +902,53 @@
 			#${DROPDOWN_ID}.ytmr-visible {
 				display: block;
 			}
+			#${DROPDOWN_ID} .ytmr-context-header {
+				padding: 6px 16px 8px;
+				font-size: 12px;
+				color: #aaa;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px;
+			}
+			#${DROPDOWN_ID} .ytmr-context-name {
+				font-weight: 600;
+				color: #fff;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#${DROPDOWN_ID} .ytmr-badge {
+				flex: 0 0 auto;
+				padding: 2px 8px;
+				border-radius: 999px;
+				font-size: 11px;
+				font-weight: 500;
+				background: rgba(255, 255, 255, 0.08);
+				color: #ccc;
+			}
+			#${DROPDOWN_ID} .ytmr-badge-auto {
+				background: rgba(144, 238, 144, 0.15);
+				color: #90ee90;
+			}
+			#${DROPDOWN_ID} .ytmr-badge-blocked {
+				background: rgba(255, 183, 77, 0.15);
+				color: #ffb74d;
+			}
+			#${DROPDOWN_ID} .ytmr-badge-music {
+				background: rgba(255, 78, 122, 0.16);
+				color: #ff7a9c;
+			}
+			#${DROPDOWN_ID} .ytmr-helper-note {
+				padding: 4px 16px 8px;
+				font-size: 12px;
+				line-height: 1.35;
+				color: #9e9e9e;
+			}
 			#${DROPDOWN_ID} .ytmr-menu-item {
 				display: flex;
 				align-items: center;
-				gap: 12px;
+				gap: 10px;
 				width: 100%;
 				padding: 10px 16px;
 				border: none;
@@ -620,27 +968,145 @@
 				flex-shrink: 0;
 				width: 20px;
 				text-align: center;
-				font-size: 16px;
+				font-size: 15px;
+			}
+			#${DROPDOWN_ID} .ytmr-menu-item .ytmr-item-text {
+				flex: 1;
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#${DROPDOWN_ID} .ytmr-menu-item .ytmr-count-pill {
+				flex: 0 0 auto;
+				padding: 1px 7px;
+				border-radius: 999px;
+				font-size: 12px;
+				background: rgba(255, 255, 255, 0.12);
+				color: #d0d0d0;
 			}
 			#${DROPDOWN_ID} .ytmr-menu-item.ytmr-redirect-item {
 				color: #ff4e7a;
 			}
+			#${DROPDOWN_ID} .ytmr-menu-item.ytmr-yt-item {
+				color: #7cc4ff;
+			}
 			#${DROPDOWN_ID} .ytmr-menu-item.ytmr-active {
 				color: #90ee90;
+			}
+			#${DROPDOWN_ID} .ytmr-menu-item.ytmr-revert-item {
+				color: #ffb74d;
 			}
 			#${DROPDOWN_ID} .ytmr-divider {
 				height: 1px;
 				background: #444;
 				margin: 4px 0;
 			}
+			#${DROPDOWN_ID} .ytmr-manage-header {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 4px 12px 8px;
+			}
+			#${DROPDOWN_ID} .ytmr-back-btn {
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				padding: 4px 8px;
+				border: 1px solid #444;
+				border-radius: 6px;
+				background: transparent;
+				color: #e0e0e0;
+				font-family: inherit;
+				font-size: 12px;
+				cursor: pointer;
+			}
+			#${DROPDOWN_ID} .ytmr-back-btn:hover {
+				background: rgba(255, 255, 255, 0.1);
+			}
+			#${DROPDOWN_ID} .ytmr-manage-title {
+				font-size: 13px;
+				font-weight: 600;
+				color: #fff;
+			}
+			#${DROPDOWN_ID} .ytmr-manage-scroll {
+				max-height: 300px;
+				overflow-y: auto;
+			}
+			#${DROPDOWN_ID} .ytmr-section-label {
+				padding: 6px 16px 4px;
+				font-size: 11px;
+				font-weight: 600;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+				color: #9a9a9a;
+			}
+			#${DROPDOWN_ID} .ytmr-empty-row {
+				padding: 4px 16px 8px;
+				font-size: 12px;
+				color: #888;
+				font-style: italic;
+			}
+			#${DROPDOWN_ID} .ytmr-manage-row {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 5px 12px 5px 16px;
+			}
+			#${DROPDOWN_ID} .ytmr-manage-row:hover {
+				background: rgba(255, 255, 255, 0.05);
+			}
+			#${DROPDOWN_ID} .ytmr-manage-name {
+				flex: 1;
+				min-width: 0;
+				font-size: 13px;
+				color: #e0e0e0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#${DROPDOWN_ID} .ytmr-remove-btn {
+				flex: 0 0 auto;
+				padding: 3px 8px;
+				border: 1px solid rgba(255, 120, 120, 0.35);
+				border-radius: 6px;
+				background: transparent;
+				color: #ff8a8a;
+				font-family: inherit;
+				font-size: 12px;
+				cursor: pointer;
+				white-space: nowrap;
+			}
+			#${DROPDOWN_ID} .ytmr-remove-btn:hover {
+				background: rgba(255, 120, 120, 0.16);
+			}
 		`)
 	}
 
 	function positionDropdown(btn, dropdown) {
 		const rect = btn.getBoundingClientRect()
-		const width = dropdown.offsetWidth || 240
+		const width = dropdown.offsetWidth || 270
 		dropdown.style.top = `${rect.bottom + 8}px`
 		dropdown.style.left = `${Math.max(8, rect.right - width)}px`
+	}
+
+	function updateMenuButtonAppearance() {
+		const btn = document.getElementById(MENU_BTN_ID)
+		if (!btn || !uiContext) return
+
+		const labelEl = btn.querySelector('.ytmr-btn-label')
+		const { isYtm, channelId } = uiContext
+		const inList = Boolean(channelId && isChannelInList(channelId))
+		const blocked = Boolean(channelId && isChannelBlocked(channelId))
+
+		btn.classList.toggle('ytmr-btn-auto', inList)
+		btn.classList.toggle('ytmr-btn-blocked', !inList && blocked)
+
+		let label = isYtm ? 'YT Redirect' : 'YT Music'
+		if (inList) label = 'Auto-redirecting'
+		else if (blocked) label = 'Redirects off'
+
+		if (labelEl) labelEl.textContent = label
 	}
 
 	let globalListenersAttached = false
@@ -683,14 +1149,21 @@
 		let btn = document.getElementById(MENU_BTN_ID)
 		if (btn) return btn
 
-		btn = document.createElement('div')
+		btn = document.createElement('button')
+		btn.type = 'button'
 		btn.id = MENU_BTN_ID
-		btn.textContent = '\u266B'
 		btn.title = 'YT Music Redirect'
-		btn.setAttribute('role', 'button')
-		btn.setAttribute('tabindex', '0')
 		btn.setAttribute('aria-label', 'YT Music Redirect menu')
 
+		const icon = document.createElement('span')
+		icon.className = 'ytmr-btn-icon'
+		icon.textContent = '\u266B'
+
+		const label = document.createElement('span')
+		label.className = 'ytmr-btn-label'
+		label.textContent = 'YT Music'
+
+		btn.append(icon, label)
 		document.body.appendChild(btn)
 
 		const onTrigger = (e) => {
@@ -703,104 +1176,346 @@
 				return
 			}
 			const willOpen = !dropdown.classList.contains('ytmr-visible')
+			if (willOpen) {
+				uiView = uiContext && !uiContext.videoId && !uiContext.channelId ? 'manage' : 'main'
+				renderDropdown()
+			}
 			dropdown.classList.toggle('ytmr-visible', willOpen)
 			btn.classList.toggle('ytmr-open', willOpen)
 			if (willOpen) positionDropdown(btn, dropdown)
 		}
 		btn.addEventListener('click', onTrigger)
-		btn.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter' || e.key === ' ') onTrigger(e)
-		})
 
 		ensureGlobalListeners()
 
 		return btn
 	}
 
-	function createMenuItem(iconChar, labelText, extraClass) {
+	function createMenuItem(iconChar, labelText, extraClass, countBadge) {
 		const btn = document.createElement('button')
+		btn.type = 'button'
 		btn.className = `ytmr-menu-item${extraClass ? ` ${extraClass}` : ''}`
 		const icon = document.createElement('span')
 		icon.className = 'ytmr-icon'
 		icon.textContent = iconChar
-		btn.appendChild(icon)
-		btn.appendChild(document.createTextNode(` ${labelText}`))
+		const text = document.createElement('span')
+		text.className = 'ytmr-item-text'
+		text.textContent = labelText
+		btn.append(icon, text)
+		if (countBadge != null) {
+			const badge = document.createElement('span')
+			badge.className = 'ytmr-count-pill'
+			badge.textContent = String(countBadge)
+			btn.appendChild(badge)
+		}
 		return btn
 	}
 
-	function injectRedirectButton(videoId, channelId, channelName) {
-		removeDropdown()
-		injectStyles()
+	function bindItem(el, handler) {
+		el.addEventListener('click', (e) => {
+			e.preventDefault()
+			e.stopPropagation()
+			handler()
+		})
+	}
 
-		const menuBtn = getOrCreateMenuBtn()
+	function clearElement(el) {
+		while (el.firstChild) {
+			el.removeChild(el.firstChild)
+		}
+	}
 
-		const dropdown = document.createElement('div')
-		dropdown.id = DROPDOWN_ID
+	function getManagedChannelCount() {
+		return Object.keys(getChannelList()).length + Object.keys(getBlocklist()).length
+	}
 
-		dropdown.addEventListener('click', (e) => e.stopPropagation())
+	function appendContextHeader(dropdown, { channelId, channelName, category }) {
+		const inList = Boolean(channelId && isChannelInList(channelId))
+		const blocked = Boolean(channelId && isChannelBlocked(channelId))
+		const status = getChannelRedirectStatus({ category, channelBlocked: blocked, channelInList: inList })
 
-		const bindItem = (el, handler) => {
-			el.addEventListener('click', (e) => {
-				e.preventDefault()
-				e.stopPropagation()
-				handler()
-			})
+		const header = document.createElement('div')
+		header.className = 'ytmr-context-header'
+
+		const nameEl = document.createElement('span')
+		nameEl.className = 'ytmr-context-name'
+		nameEl.textContent = channelName || channelId || 'Current track'
+		nameEl.title = nameEl.textContent
+
+		const badge = document.createElement('span')
+		badge.className = 'ytmr-badge'
+		if (status === 'auto') {
+			badge.classList.add('ytmr-badge-auto')
+			badge.textContent = 'Auto-redirecting'
+		} else if (status === 'blocked') {
+			badge.classList.add('ytmr-badge-blocked')
+			badge.textContent = 'Excluded'
+		} else if (status === 'music') {
+			badge.classList.add('ytmr-badge-music')
+			badge.textContent = 'Music category'
+		} else {
+			badge.textContent = 'Manual'
 		}
 
-		const redirectItem = createMenuItem('\u266B', 'Open in YT Music', 'ytmr-redirect-item')
-		bindItem(redirectItem, () => redirectToMusic(videoId))
-		dropdown.appendChild(redirectItem)
+		header.append(nameEl, badge)
+		dropdown.appendChild(header)
+	}
+
+	function renderMainDropdownView(dropdown) {
+		const { isYtm, videoId, channelId, channelName, category } = uiContext
+		const displayName = channelName || channelId || 'this channel'
+		const inList = Boolean(channelId && isChannelInList(channelId))
+		const blocked = Boolean(channelId && isChannelBlocked(channelId))
 
 		if (channelId) {
+			appendContextHeader(dropdown, { channelId, channelName, category })
 			dropdown.appendChild(createDivider())
+		}
 
-			const displayName = channelName || 'this channel'
-			const channelItem = document.createElement('button')
-			const inList = isChannelInList(channelId)
-
-			function updateChannelItem(active) {
-				channelItem.className = `ytmr-menu-item${active ? ' ytmr-active' : ''}`
-				while (channelItem.firstChild) {
-					channelItem.removeChild(channelItem.firstChild)
-				}
-				const icon = document.createElement('span')
-				icon.className = 'ytmr-icon'
-				icon.textContent = active ? '\u2713' : '\u21BB'
-				channelItem.appendChild(icon)
-				channelItem.appendChild(
-					document.createTextNode(active ? ` Auto-redirecting ${displayName}` : ` Auto-redirect ${displayName}`)
-				)
+		if (videoId) {
+			if (isYtm) {
+				const ytItem = createMenuItem('\u2197', 'Watch on YouTube', 'ytmr-yt-item')
+				const wouldBounce = !blocked && (inList || category === 'Music')
+				ytItem.title = wouldBounce
+					? 'Open this video on YouTube without auto-redirecting back'
+					: 'Open this video on YouTube'
+				bindItem(ytItem, () => openOnYouTube(videoId, wouldBounce))
+				dropdown.appendChild(ytItem)
+			} else {
+				const redirectItem = createMenuItem('\u266B', 'Open in YT Music', 'ytmr-redirect-item')
+				bindItem(redirectItem, () => redirectToMusic(videoId))
+				dropdown.appendChild(redirectItem)
 			}
+		}
 
-			updateChannelItem(inList)
-			bindItem(channelItem, () => {
-				if (isChannelInList(channelId)) {
+		if (channelId) {
+			if (videoId) dropdown.appendChild(createDivider())
+
+			if (inList) {
+				const stopItem = createMenuItem(
+					'\u2715',
+					`Stop auto-redirecting ${displayName}`,
+					isYtm ? 'ytmr-revert-item' : 'ytmr-active'
+				)
+				stopItem.title = `Remove ${displayName} from the auto-redirect list`
+				bindItem(stopItem, () => {
 					removeChannel(channelId)
-					updateChannelItem(false)
-				} else {
-					addChannel(channelId, channelName)
-					updateChannelItem(true)
-				}
-			})
-			dropdown.appendChild(channelItem)
+					refreshUiState()
+				})
+				dropdown.appendChild(stopItem)
 
-			const blockItem = createMenuItem('\u2715', 'Not a music channel')
-			blockItem.title = `Never show redirect for ${displayName}`
-			bindItem(blockItem, () => {
-				blockChannel(channelId, channelName)
-				removeRedirectButton()
-				log(`Blocked "${displayName}" — redirect UI removed`)
-			})
-			dropdown.appendChild(blockItem)
+				if (category === 'Music') {
+					const excludeItem = createMenuItem('\u2298', `Exclude ${displayName} from redirects`)
+					excludeItem.title = `Never redirect ${displayName}, even for Music-category videos`
+					bindItem(excludeItem, () => {
+						blockChannel(channelId, channelName)
+						if (!isYtm) removeRedirectButton()
+						else refreshUiState()
+					})
+					dropdown.appendChild(excludeItem)
+				}
+			} else if (blocked) {
+				const allowItem = createMenuItem('\u21BB', `Allow redirects for ${displayName}`)
+				allowItem.title = `Remove ${displayName} from the excluded list`
+				bindItem(allowItem, () => {
+					unblockChannel(channelId)
+					refreshUiState()
+				})
+				dropdown.appendChild(allowItem)
+			} else {
+				const autoLabel = isYtm
+					? `Auto-redirect all ${displayName}`
+					: `Auto-redirect ${displayName}`
+				const autoItem = createMenuItem('\u21BB', autoLabel)
+				autoItem.title = `Automatically redirect all videos from ${displayName} to YT Music`
+				bindItem(autoItem, () => {
+					addChannel(channelId, channelName)
+					refreshUiState()
+				})
+				dropdown.appendChild(autoItem)
+
+				const excludeLabel = isYtm
+					? `Exclude ${displayName} from redirects`
+					: 'Not a music channel'
+				const excludeItem = createMenuItem('\u2715', excludeLabel)
+				excludeItem.title = `Never redirect or show prompt for ${displayName}`
+				bindItem(excludeItem, () => {
+					blockChannel(channelId, channelName)
+					if (!isYtm) {
+						removeRedirectButton()
+						log(`Excluded "${displayName}" — redirect UI removed`)
+					} else {
+						refreshUiState()
+					}
+				})
+				dropdown.appendChild(excludeItem)
+
+				if (isYtm && category === 'Music') {
+					const note = document.createElement('div')
+					note.className = 'ytmr-helper-note'
+					note.textContent = 'Categorized as Music — auto-redirects from YouTube unless excluded.'
+					dropdown.appendChild(note)
+				}
+			}
 		}
 
 		dropdown.appendChild(createDivider())
 
-		const dismissItem = createMenuItem('\u00D7', 'Dismiss')
-		bindItem(dismissItem, () => removeRedirectButton())
-		dropdown.appendChild(dismissItem)
+		const managedCount = getManagedChannelCount()
+		const manageItem = createMenuItem(
+			'\u2699',
+			'Manage channels',
+			'',
+			managedCount > 0 ? managedCount : null
+		)
+		bindItem(manageItem, () => {
+			uiView = 'manage'
+			renderDropdown()
+		})
+		dropdown.appendChild(manageItem)
 
+		dropdown.appendChild(createDivider())
+
+		const dismissItem = createMenuItem('\u00D7', 'Dismiss')
+		bindItem(dismissItem, () => dismissCurrentUi())
+		dropdown.appendChild(dismissItem)
+	}
+
+	function appendManageSection(scrollBox, title, entries, onRemove) {
+		const label = document.createElement('div')
+		label.className = 'ytmr-section-label'
+		label.textContent = `${title} (${entries.length})`
+		scrollBox.appendChild(label)
+
+		if (entries.length === 0) {
+			const empty = document.createElement('div')
+			empty.className = 'ytmr-empty-row'
+			empty.textContent = `No ${title.toLowerCase()} channels.`
+			scrollBox.appendChild(empty)
+			return
+		}
+
+		for (const entry of entries) {
+			const row = document.createElement('div')
+			row.className = 'ytmr-manage-row'
+
+			const nameEl = document.createElement('span')
+			nameEl.className = 'ytmr-manage-name'
+			nameEl.textContent = entry.name
+			nameEl.title = entry.name !== entry.channelId ? `${entry.name} (${entry.channelId})` : entry.channelId
+
+			const removeBtn = document.createElement('button')
+			removeBtn.type = 'button'
+			removeBtn.className = 'ytmr-remove-btn'
+			removeBtn.textContent = '\u2715 Remove'
+			removeBtn.title = `Remove ${entry.name}`
+			bindItem(removeBtn, () => {
+				onRemove(entry.channelId)
+				refreshUiState()
+			})
+
+			row.append(nameEl, removeBtn)
+			scrollBox.appendChild(row)
+		}
+	}
+
+	function renderManageDropdownView(dropdown) {
+		const hasMainView = Boolean(uiContext && (uiContext.videoId || uiContext.channelId))
+
+		const header = document.createElement('div')
+		header.className = 'ytmr-manage-header'
+
+		if (hasMainView) {
+			const backBtn = document.createElement('button')
+			backBtn.type = 'button'
+			backBtn.className = 'ytmr-back-btn'
+			backBtn.textContent = '\u2190 Back'
+			bindItem(backBtn, () => {
+				uiView = 'main'
+				renderDropdown()
+			})
+			header.appendChild(backBtn)
+		}
+
+		const title = document.createElement('span')
+		title.className = 'ytmr-manage-title'
+		title.textContent = 'Manage channels'
+		header.appendChild(title)
+		dropdown.appendChild(header)
+
+		dropdown.appendChild(createDivider())
+
+		const scrollBox = document.createElement('div')
+		scrollBox.className = 'ytmr-manage-scroll'
+
+		const autoEntries = sortChannelEntries(getChannelList())
+		const blockedEntries = sortChannelEntries(getBlocklist())
+
+		appendManageSection(scrollBox, 'Auto-redirected', autoEntries, removeChannel)
+		scrollBox.appendChild(createDivider())
+		appendManageSection(scrollBox, 'Excluded', blockedEntries, unblockChannel)
+
+		dropdown.appendChild(scrollBox)
+
+		if (!hasMainView) {
+			dropdown.appendChild(createDivider())
+			const dismissItem = createMenuItem('\u00D7', 'Dismiss')
+			bindItem(dismissItem, () => dismissCurrentUi())
+			dropdown.appendChild(dismissItem)
+		}
+	}
+
+	function renderDropdown() {
+		const dropdown = document.getElementById(DROPDOWN_ID)
+		const btn = document.getElementById(MENU_BTN_ID)
+		if (!dropdown || !uiContext) return
+
+		clearElement(dropdown)
+		if (uiView === 'manage') renderManageDropdownView(dropdown)
+		else renderMainDropdownView(dropdown)
+
+		if (btn && dropdown.classList.contains('ytmr-visible')) {
+			positionDropdown(btn, dropdown)
+		}
+	}
+
+	function refreshUiState() {
+		updateMenuButtonAppearance()
+		renderDropdown()
+	}
+
+	function dismissCurrentUi() {
+		if (uiContext?.isYtm) {
+			ytmDismissedRouteKey = getYtmRouteKey(uiContext.videoId)
+		}
+		removeRedirectButton()
+	}
+
+	function injectRedirectButton(context, { preserveOpen = false } = {}) {
+		uiContext = context
+		const hasMainView = Boolean(context.videoId || context.channelId)
+		if (!preserveOpen || !hasMainView) {
+			uiView = hasMainView ? 'main' : 'manage'
+		}
+
+		removeDropdown()
+		injectStyles()
+
+		const menuBtn = getOrCreateMenuBtn()
+		updateMenuButtonAppearance()
+
+		const dropdown = document.createElement('div')
+		dropdown.id = DROPDOWN_ID
+		dropdown.addEventListener('click', (e) => e.stopPropagation())
 		document.body.appendChild(dropdown)
+
+		renderDropdown()
+
+		if (preserveOpen) {
+			dropdown.classList.add('ytmr-visible')
+			menuBtn.classList.add('ytmr-open')
+			positionDropdown(menuBtn, dropdown)
+		}
 
 		log('Redirect menu injected')
 	}
@@ -822,6 +1537,7 @@
 		removeDropdown()
 		const btn = document.getElementById(MENU_BTN_ID)
 		if (btn) btn.remove()
+		uiContext = null
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -829,24 +1545,38 @@
 	// ═══════════════════════════════════════════════════════════════════
 
 	checkForUpdate()
+	migrateLocalStorageToGm()
 
-	// Initial page load
-	if (window.location.pathname === '/watch') {
-		handleWatch()
-	}
-
-	// YouTube SPA navigation — fired after client-side route changes
-	document.addEventListener('yt-navigate-finish', () => {
-		// Always clear stale UI first: /watch -> /watch transitions otherwise
-		// leave the previous video's button and dropdown mounted.
-		removeRedirectButton()
-		cancelPoll()
-		// Clear cache so returning to the same video recreates the dropdown
-		checked.clear()
+	if (isYouTubeMusicHost()) {
+		handleYtmRoute()
+		document.addEventListener('yt-navigate-finish', handleYtmRoute)
+		document.addEventListener('yt-page-data-updated', handleYtmRoute)
+		document.addEventListener(
+			'loadeddata',
+			(e) => {
+				if (e.target && e.target.tagName === 'VIDEO') handleYtmRoute()
+			},
+			true
+		)
+	} else {
+		// Initial page load
 		if (window.location.pathname === '/watch') {
 			handleWatch()
 		}
-	})
+
+		// YouTube SPA navigation — fired after client-side route changes
+		document.addEventListener('yt-navigate-finish', () => {
+			// Always clear stale UI first: /watch -> /watch transitions otherwise
+			// leave the previous video's button and dropdown mounted.
+			removeRedirectButton()
+			cancelPoll()
+			// Clear cache so returning to the same video recreates the dropdown
+			checked.clear()
+			if (window.location.pathname === '/watch') {
+				handleWatch()
+			}
+		})
+	}
 
 	log('Initialized')
 })()
