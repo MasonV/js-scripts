@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Humble Steam Links
 // @namespace    humble-steam-links
-// @version      0.1.0
+// @version      0.2.0
 // @description  Adds a "Redeem on Steam" link beside each Humble Bundle Steam key that opens Steam's redeem page with the key already filled in
 // @match        https://www.humblebundle.com/downloads*
 // @match        https://www.humblebundle.com/home/keys*
+// @match        https://www.humblebundle.com/home/library*
 // @homepageURL  https://github.com/MasonV/js-scripts
 // @supportURL   https://github.com/MasonV/js-scripts/issues
 // @updateURL    https://raw.githubusercontent.com/MasonV/js-scripts/main/humble-steam-links/humble-steam-links.meta.js
@@ -605,191 +606,280 @@
         return match ? match[0] : null
     }
 
+    /** The key if `text` is a Steam key and nothing else (bar whitespace), or null. */
+    function exactSteamKey(text) {
+        if (typeof text !== 'string') return null
+        const trimmed = text.trim()
+        const key = extractSteamKey(trimmed)
+        return key && key.length === trimmed.length ? key : null
+    }
+
     /**
      * Steam's web redeem page with the key filled in. The steam-redeem block's
      * steamRedeemUrl() hands keys to the desktop client instead (steam://),
      * which does nothing when the client isn't installed or running.
-     * Returns null for anything that isn't a Steam key, so a stray string
-     * never becomes a link.
+     * Returns null for anything that isn't exactly one Steam key, so a stray
+     * string never becomes a link.
      */
     function steamWebRedeemUrl(key) {
-        if (typeof key !== 'string') return null
-        const trimmed = key.trim()
-        const clean = extractSteamKey(trimmed)
-        // The whole string must be the key: no label or junk around it.
-        if (!clean || clean.length !== trimmed.length) return null
-        return `${STEAM_WEB_REDEEM_BASE}?key=${encodeURIComponent(clean)}`
+        const clean = exactSteamKey(key)
+        return clean ? `${STEAM_WEB_REDEEM_BASE}?key=${encodeURIComponent(clean)}` : null
+    }
+
+    /** Whether a card's platform icons (their aria-labels) include Steam. */
+    function hasSteamLabel(labels) {
+        return Array.isArray(labels) && labels.some(l => typeof l === 'string' && /^\s*steam\s*$/i.test(l))
     }
 
     /**
-     * What a Humble key field is showing:
-     *   'revealed' — a Steam key is visible
-     *   'hidden'   — not revealed yet (Humble shows a reveal prompt)
-     *   'other'    — anything else (a non-Steam key, "Redeemed", gift links…)
+     * Whether a button's text looks like Humble's "show me the key" control.
+     * GUESS: only the revealed state has been seen on the new library page;
+     * the wording of the unrevealed button is not known yet.
+     */
+    function isRevealPrompt(text) {
+        if (typeof text !== 'string') return false
+        const t = text.trim()
+        if (!t || t.length > 40 || exactSteamKey(t)) return false
+        return /\breveal\b|\bget (?:your |the )?key\b|\bshow (?:the )?key\b|\bclaim\b/i.test(t)
+    }
+
+    /**
+     * Older Humble pages (order pages, the old Keys tab): what a `.keyfield`
+     * shows. 'revealed' — a Steam key; 'hidden' — a reveal prompt; 'other'.
+     * GUESS: unverified; kept in case those pages still use the widget.
      */
     function classifyKeyfield({ text = '', classes = '' } = {}) {
         if (extractSteamKey(text)) return 'revealed'
         const cls = ` ${classes.toLowerCase()} `
-        // GUESS: Humble marks revealed fields `redeemed` and unrevealed ones
-        // `enabled`, and labels the button "Reveal your … key".
         if (cls.includes(' redeemed ')) return 'other'
         if (/\breveal\b/i.test(text) || cls.includes(' enabled ')) return 'hidden'
         return 'other'
     }
 
-    /**
-     * Whether a key row is for Steam, from its visible text and the class
-     * names inside it (Humble uses platform icons like `hb-steam`).
-     */
+    /** Older Humble pages: whether a key row is for Steam, by text or icon class. */
     function isSteamRow({ text = '', classes = '' } = {}) {
         return /\bsteam\b/i.test(text) || /(?:^|[\s_-])steam(?:$|[\s_-])/i.test(classes)
-    }
-
-    // ═══════════════════════════════════════════════════════════════════
-    //  DOM HELPERS
-    // ═══════════════════════════════════════════════════════════════════
-    //
-    // GUESS: these selectors come from Humble's markup as other public
-    // scripts describe it; they have not been checked against a live page.
-    // Order pages (/downloads?key=…) list `.key-redeemer` blocks; the Keys
-    // tab (/home/keys) is a table with one `tr` per key. Both use the same
-    // `.keyfield` widget, which shows "Reveal" and then the key.
-
-    const KEYFIELD_SELECTOR = '.keyfield'
-    const ROW_SELECTOR = '.key-redeemer, tr, [class*="key-container"]'
-    const NAME_SELECTOR = 'h4, .game-name, .heading-text, [class*="title"]'
-    const DONE_ATTR = `data-${UI_PREFIX}-state`
-
-    function keyfieldText(field) {
-        // The key may sit in text, a title tooltip, or a readonly input.
-        const input = field.querySelector('input')
-        return [field.textContent, field.getAttribute('title'), input?.value]
-            .filter(Boolean)
-            .join(' ')
-    }
-
-    function rowFor(field) {
-        return field.closest(ROW_SELECTOR) || field.parentElement
-    }
-
-    function rowInfo(row) {
-        const classes = [row, ...row.querySelectorAll('[class]')]
-            .map(el => (typeof el.className === 'string' ? el.className : ''))
-            .join(' ')
-        return { text: row.textContent || '', classes }
-    }
-
-    function gameName(row) {
-        const el = row.querySelector(NAME_SELECTOR)
-        return el?.textContent.trim().split('\n')[0].trim() || 'this game'
-    }
-
-    function findOurControl(field) {
-        const next = field.nextElementSibling
-        return next?.classList.contains(`${UI_PREFIX}-control`) ? next : null
     }
 
     // ═══════════════════════════════════════════════════════════════════
     //  CONTROLS
     // ═══════════════════════════════════════════════════════════════════
 
+    const CONTROL_CLASS = `${UI_PREFIX}-control`
+    const STATE_ATTR = `data-${UI_PREFIX}-state`
+
+    function isOurs(el) {
+        return !!el.closest(`.${CONTROL_CLASS}`)
+    }
+
     function makeRedeemLink(key, name) {
         const link = document.createElement('a')
-        link.className = `${UI_PREFIX}-control ${UI_PREFIX}-redeem`
+        link.className = `${CONTROL_CLASS} ${UI_PREFIX}-redeem`
         link.href = steamWebRedeemUrl(key)
         link.target = '_blank'
         link.rel = 'noopener noreferrer'
-        link.textContent = '🎮 Redeem on Steam'
+        link.textContent = `🎮 Redeem on Steam (${key} filled in)`
         link.title = `Open Steam's redeem page with ${name}'s key filled in`
         link.addEventListener('click', () => logItem(`Opening Steam redeem for ${name} (${maskKey(key)})`))
         return link
     }
 
-    function makeRevealButton(field, name) {
+    /**
+     * "Reveal + open Steam": clicks Humble's own reveal control, waits for the
+     * key, then opens the prefilled Steam page — one tab for this one click.
+     */
+    function makeRevealButton(name, clickReveal, readKey) {
         const btn = document.createElement('button')
         btn.type = 'button'
-        btn.className = `${UI_PREFIX}-control ${UI_PREFIX}-reveal`
+        btn.className = `${CONTROL_CLASS} ${UI_PREFIX}-reveal`
         btn.textContent = '🔓 Reveal + open Steam'
         btn.title = `Reveal ${name}'s key on Humble, then open Steam's redeem page with it filled in`
-        btn.addEventListener('click', () => revealAndOpen(field, btn, name))
+        btn.addEventListener('click', async () => {
+            btn.disabled = true
+            btn.textContent = '⏳ Revealing… (confirm on Humble if it asks)'
+            log(`Revealing key for ${name}`)
+            clickReveal()
+
+            const key = await waitFor(readKey, REVEAL_TIMEOUT_MS)
+            if (!key) {
+                warn(`No Steam key appeared for ${name} within ${REVEAL_TIMEOUT_MS / 1000}s`)
+                btn.disabled = false
+                btn.textContent = '⚠ Not revealed — try again'
+                return
+            }
+            // GM_openInTab, because the popup blocker would stop window.open
+            // after the async wait.
+            logItem(`Revealed ${name} (${maskKey(key)}) — opening Steam`)
+            GM_openInTab(steamWebRedeemUrl(key), { active: true, insert: true, setParent: true })
+            if (btn.isConnected) btn.replaceWith(makeRedeemLink(key, name))
+        })
         return btn
     }
 
-    async function revealAndOpen(field, btn, name) {
-        btn.disabled = true
-        btn.textContent = '⏳ Revealing…'
-        log(`Revealing key for ${name}`)
+    /**
+     * Put `control` (or nothing) right after `anchor`, re-rendering only when
+     * `stamp` changed or React threw our control away.
+     */
+    function placeControl(anchor, stamp, buildControl) {
+        const next = anchor.nextElementSibling
+        const existing = next?.classList.contains(CONTROL_CLASS) ? next : null
+        if (anchor.getAttribute(STATE_ATTR) === stamp && (existing || !buildControl)) return
+        anchor.setAttribute(STATE_ATTR, stamp)
+        existing?.remove()
+        if (buildControl) anchor.after(buildControl())
+    }
 
-        // Humble's own reveal control — the field itself, or a button in it.
-        const target = field.querySelector('button, a, [role="button"]') || field
-        target.click()
+    // ═══════════════════════════════════════════════════════════════════
+    //  LIBRARY PAGE (/home/library)
+    // ═══════════════════════════════════════════════════════════════════
+    //
+    // Seen on the live page (Mason's capture, 2026-12-06): Tailwind classes
+    // only. A game's key card has a header row holding
+    //   [data-testid="platform-icons"] with <div aria-label="Steam" role="img">,
+    //   the game name, a <button> whose <span> is the revealed key (click to
+    //   copy), and a <button> labelled "Steam" (Humble's own redeem flow).
+    // The link goes on its own line right under that header row, because the
+    // button group is width-capped and truncates.
 
-        const key = await waitFor(() => extractSteamKey(keyfieldText(field)), REVEAL_TIMEOUT_MS)
-        if (!key) {
-            warn(`No Steam key appeared for ${name} within ${REVEAL_TIMEOUT_MS / 1000}s`)
-            btn.disabled = false
-            btn.textContent = '⚠ Not revealed — try again'
-            return
+    function libraryRows() {
+        const rows = []
+        document.querySelectorAll('[data-testid="platform-icons"]').forEach(icons => {
+            // The header row is the nearest ancestor that also holds buttons.
+            // It is two levels up on the live page; stop at four so an icon in
+            // a game list never claims some far-off container's buttons.
+            let el = icons.parentElement
+            for (let depth = 1; el && el !== document.body && !el.querySelector('button'); depth++) {
+                el = depth < 4 ? el.parentElement : null
+            }
+            if (el && el !== document.body && !isOurs(el)) rows.push({ row: el, icons })
+        })
+        return rows
+    }
+
+    function rowButtons(row) {
+        return [...row.querySelectorAll('button')].filter(b => !isOurs(b))
+    }
+
+    function rowKey(row) {
+        for (const b of rowButtons(row)) {
+            const key = exactSteamKey(b.textContent)
+            if (key) return key
         }
+        return null
+    }
 
-        // One tab for this one click. GM_openInTab, because the browser's
-        // popup blocker would stop window.open after the async wait.
-        logItem(`Revealed ${name} (${maskKey(key)}) — opening Steam`)
-        GM_openInTab(steamWebRedeemUrl(key), { active: true, insert: true, setParent: true })
-        btn.replaceWith(makeRedeemLink(key, name))
+    function rowName(row) {
+        const el = [...row.querySelectorAll('div, span, h1, h2, h3, h4')].find(
+            e => e.children.length === 0 && e.textContent.trim() && !e.closest('button'),
+        )
+        return el?.textContent.trim() || document.querySelector('h1')?.textContent.trim() || 'this game'
+    }
+
+    function decorateLibraryRow({ row, icons }) {
+        const labels = [...icons.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label'))
+        if (!hasSteamLabel(labels)) return placeControl(row, 'not-steam', null)
+
+        const name = rowName(row)
+        const key = rowKey(row)
+        if (key) return placeControl(row, `key:${key}`, () => makeRedeemLink(key, name))
+
+        const prompt = rowButtons(row).find(b => isRevealPrompt(b.textContent))
+        if (!prompt) return placeControl(row, 'no-prompt', null)
+        placeControl(row, 'hidden', () =>
+            makeRevealButton(
+                name,
+                () => prompt.click(),
+                // React may swap the row out when the key appears; look it up again.
+                () => (row.isConnected ? rowKey(row) : null) || libraryKeyFor(name),
+            ),
+        )
+    }
+
+    function libraryKeyFor(name) {
+        const match = libraryRows().find(({ row }) => rowName(row) === name)
+        return match ? rowKey(match.row) : null
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  OLDER PAGES (/downloads, /home/keys)
+    // ═══════════════════════════════════════════════════════════════════
+    //
+    // GUESS: from how other scripts describe Humble's older markup; never
+    // checked against a live page. Harmless when the selectors find nothing.
+
+    function keyfieldText(field) {
+        const input = field.querySelector('input')
+        return [field.textContent, field.getAttribute('title'), input?.value].filter(Boolean).join(' ')
     }
 
     function decorateKeyfield(field) {
+        const row = field.closest('.key-redeemer, tr') || field.parentElement
         const text = keyfieldText(field)
         const state = classifyKeyfield({ text, classes: field.className || '' })
-        const row = rowFor(field)
-        const existing = findOurControl(field)
+        const name = row.querySelector('h4, .game-name, .heading-text')?.textContent.trim() || 'this game'
 
-        // Re-render only when the field's state changed (e.g. it was revealed
-        // by Humble's own button, or React re-used the element).
-        const stamp = state === 'revealed' ? `revealed:${extractSteamKey(text)}` : state
-        const wantsControl =
-            state === 'revealed' || (state === 'hidden' && isSteamRow(rowInfo(row)))
-        if (field.getAttribute(DONE_ATTR) === stamp && (existing || !wantsControl)) return
-        field.setAttribute(DONE_ATTR, stamp)
-        existing?.remove()
-        if (!wantsControl) return
-
-        const name = gameName(row)
         if (state === 'revealed') {
-            field.after(makeRedeemLink(extractSteamKey(text), name))
-        } else {
-            // Only offer to reveal keys we can tell are Steam keys: revealing
-            // can't be undone, and Humble may stop the key being giftable.
-            field.after(makeRevealButton(field, name))
+            const key = extractSteamKey(text)
+            return placeControl(field, `key:${key}`, () => makeRedeemLink(key, name))
+        }
+        const rowClasses = [row, ...row.querySelectorAll('[class]')]
+            .map(el => (typeof el.className === 'string' ? el.className : ''))
+            .join(' ')
+        if (state === 'hidden' && isSteamRow({ text: row.textContent || '', classes: rowClasses })) {
+            const target = field.querySelector('button, a, [role="button"]') || field
+            return placeControl(field, 'hidden', () =>
+                makeRevealButton(name, () => target.click(), () => extractSteamKey(keyfieldText(field))),
+            )
+        }
+        placeControl(field, state, null)
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  INITIALIZATION
+    // ═══════════════════════════════════════════════════════════════════
+
+    let scanQueued = false
+    let reportedEmpty = false
+
+    function scan() {
+        const rows = libraryRows()
+        rows.forEach(decorateLibraryRow)
+        const fields = [...document.querySelectorAll('.keyfield')].filter(f => !isOurs(f))
+        fields.forEach(decorateKeyfield)
+        if (rows.length || fields.length) reportedEmpty = false
+        else if (!reportedEmpty) {
+            reportedEmpty = true
+            log('No key cards on this page yet — waiting for Humble to show one.')
         }
     }
 
-    function scan() {
-        const fields = document.querySelectorAll(KEYFIELD_SELECTOR)
-        fields.forEach(field => {
-            if (field.closest(`.${UI_PREFIX}-control`)) return
-            decorateKeyfield(field)
-        })
+    function queueScan() {
+        if (scanQueued) return
+        scanQueued = true
+        setTimeout(() => {
+            scanQueued = false
+            scan()
+        }, 200)
     }
 
     function injectStyles() {
         GM_addStyle(`
-            .${UI_PREFIX}-control {
+            .${CONTROL_CLASS} {
                 display: inline-flex;
+                align-self: flex-start;
                 align-items: center;
                 gap: 4px;
-                margin: 6px 0 0 0;
+                margin: 0 16px 12px;
                 padding: 6px 12px;
-                border-radius: 4px;
+                border-radius: 6px;
                 font: 600 13px/1.2 system-ui, sans-serif;
                 text-decoration: none !important;
                 cursor: pointer;
                 border: none;
                 transition: filter 0.15s, transform 0.1s;
             }
-            .${UI_PREFIX}-control:hover { filter: brightness(1.15); }
-            .${UI_PREFIX}-control:active { transform: translateY(1px); }
+            .${CONTROL_CLASS}:hover { filter: brightness(1.15); }
+            .${CONTROL_CLASS}:active { transform: translateY(1px); }
             .${UI_PREFIX}-redeem {
                 background: linear-gradient(90deg, #1a9fff, #2a6ad8);
                 color: #fff !important;
@@ -803,34 +893,17 @@
         `)
     }
 
-    // ═══════════════════════════════════════════════════════════════════
-    //  INITIALIZATION
-    // ═══════════════════════════════════════════════════════════════════
-
-    let scanQueued = false
-
-    function queueScan() {
-        if (scanQueued) return
-        scanQueued = true
-        setTimeout(() => {
-            scanQueued = false
-            scan()
-        }, 200)
-    }
-
     function init() {
         log(`v${SCRIPT_VERSION} loaded`)
         checkForUpdate()
         injectStyles()
         scan()
-        // Humble renders keys with React, and revealing swaps the field's
-        // content, so watch the page instead of scanning once.
+        // Humble's library is a React app: games open without a page load and
+        // revealing swaps the card's content, so watch the page.
         new MutationObserver(queueScan).observe(document.body, {
             childList: true,
             subtree: true,
             characterData: true,
-            attributes: true,
-            attributeFilter: ['class', 'title', 'value'],
         })
     }
 

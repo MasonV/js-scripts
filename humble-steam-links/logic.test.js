@@ -22,7 +22,16 @@ function loadLogic() {
     const end = src.indexOf('// ═', bodyStart)
     const body = src.slice(bodyStart, end)
 
-    const names = ['STEAM_WEB_REDEEM_BASE', 'extractSteamKey', 'steamWebRedeemUrl', 'classifyKeyfield', 'isSteamRow']
+    const names = [
+        'STEAM_WEB_REDEEM_BASE',
+        'extractSteamKey',
+        'exactSteamKey',
+        'steamWebRedeemUrl',
+        'hasSteamLabel',
+        'isRevealPrompt',
+        'classifyKeyfield',
+        'isSteamRow',
+    ]
     // eslint-disable-next-line no-new-func
     return new Function(`${reLine}\n${body}\nreturn { ${names.join(', ')} }`)()
 }
@@ -96,4 +105,49 @@ test('isSteamRow does not match other platforms or lookalike words', () => {
     assert.equal(L.isSteamRow({ text: 'Some Game  GOG.com', classes: 'hb-gog' }), false)
     assert.equal(L.isSteamRow({ text: 'Steamworld Dig', classes: 'steamworld-cover' }), false)
     assert.equal(L.isSteamRow({}), false)
+})
+
+// ── New library page (/home/library), checked against a real capture ──
+
+const fixture = fs.readFileSync(path.join(__dirname, 'fixtures', 'library-revealed.html'), 'utf8')
+
+function buttonTexts(html) {
+    return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, '').trim())
+}
+
+test('fixture: the key button holds exactly one Steam key', () => {
+    const keys = buttonTexts(fixture).map(L.exactSteamKey).filter(Boolean)
+    assert.deepEqual(keys, ['AAAAA-BBBBB-CCCCC'])
+})
+
+test('fixture: the platform icon aria-label reads as Steam', () => {
+    const icons = fixture.slice(fixture.indexOf('data-testid="platform-icons"'))
+    const labels = [...icons.matchAll(/aria-label="([^"]+)"/g)].map(m => m[1])
+    assert.equal(L.hasSteamLabel(labels), true)
+})
+
+test('fixture: none of the revealed card\'s buttons look like a reveal prompt', () => {
+    assert.deepEqual(buttonTexts(fixture).filter(L.isRevealPrompt), [])
+})
+
+test('exactSteamKey rejects text around the key', () => {
+    assert.equal(L.exactSteamKey('  AAAAA-BBBBB-CCCCC '), 'AAAAA-BBBBB-CCCCC')
+    assert.equal(L.exactSteamKey('Gourdlets AAAAA-BBBBB-CCCCC'), null)
+    assert.equal(L.exactSteamKey(null), null)
+})
+
+test('hasSteamLabel matches the Steam label only', () => {
+    assert.equal(L.hasSteamLabel(['Windows', 'Steam']), true)
+    assert.equal(L.hasSteamLabel(['GOG.com']), false)
+    assert.equal(L.hasSteamLabel(['Steam Deck Verified']), false)
+    assert.equal(L.hasSteamLabel(undefined), false)
+})
+
+test('isRevealPrompt matches likely reveal wording, not other buttons', () => {
+    for (const t of ['Reveal Key', 'Reveal your Steam key', 'Get Key', 'Get your key', 'Claim']) {
+        assert.equal(L.isRevealPrompt(t), true, t)
+    }
+    for (const t of ['Steam', 'AAAAA-BBBBB-CCCCC', 'Steam Instructions', '', 'Download', null]) {
+        assert.equal(L.isRevealPrompt(t), false, String(t))
+    }
 })
