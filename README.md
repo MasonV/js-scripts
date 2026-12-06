@@ -21,6 +21,7 @@ Monorepo of independent Tampermonkey/Greasemonkey userscripts. Vanilla JavaScrip
   - [`fanatical-autoclaim/`](#fanatical-autoclaim)
   - [`luna-autoclaim/`](#luna-autoclaim)
   - [`itch-bundle-autoclaim/`](#itch-bundle-autoclaim)
+  - [`humble-steam-links/`](#humble-steam-links)
 - [Work](#work)
   - [`odoo-heic-to-jpeg/`](#odoo-heic-to-jpeg)
 - [Music streaming](#music-streaming)
@@ -257,6 +258,27 @@ https://greasyfork.org/en/scripts/405532-itch-io-autoclaim
 **Metadata update checks:**
 
 `https://raw.githubusercontent.com/MasonV/js-scripts/main/itch-bundle-autoclaim/itch-bundle-autoclaim.meta.js`
+
+---
+
+### `humble-steam-links/`
+
+A userscript for [Humble Bundle](https://www.humblebundle.com) key pages that turns claiming a Steam key into one click on Humble plus confirming on Steam.
+
+**Features:**
+
+- A **🎮 Redeem on Steam** link beside every revealed Steam key, opening `https://store.steampowered.com/account/registerkey?key=…` with the key already filled in
+- A **🔓 Reveal + open Steam** button beside unrevealed Steam keys: reveals the key on Humble, then opens the prefilled Steam page in one click
+- Works on order pages (`/downloads`) and the Keys tab (`/home/keys`), and follows keys as Humble renders or reveals them
+- One Steam tab per click; nothing runs on Steam itself, so you accept Steam's terms and confirm there yourself
+
+**Install / download:**
+
+`https://raw.githubusercontent.com/MasonV/js-scripts/main/humble-steam-links/humble-steam-links.user.js`
+
+**Metadata update checks:**
+
+`https://raw.githubusercontent.com/MasonV/js-scripts/main/humble-steam-links/humble-steam-links.meta.js`
 
 <a id="work"></a>
 
