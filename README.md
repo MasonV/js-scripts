@@ -269,7 +269,7 @@ A userscript for [Humble Bundle](https://www.humblebundle.com) key pages that tu
 
 - A **🎮 Redeem on Steam** link beside every revealed Steam key, opening `https://store.steampowered.com/account/registerkey?key=…` with the key already filled in
 - A **🔓 Reveal + open Steam** button beside unrevealed Steam keys: reveals the key on Humble, then opens the prefilled Steam page in one click
-- Works on order pages (`/downloads`) and the Keys tab (`/home/keys`), and follows keys as Humble renders or reveals them
+- Works on the library (`/home/library`), with older order pages (`/downloads`) and the Keys tab (`/home/keys`) covered too, and follows keys as Humble renders or reveals them
 - One Steam tab per click; nothing runs on Steam itself, so you accept Steam's terms and confirm there yourself
 
 **Install / download:**
