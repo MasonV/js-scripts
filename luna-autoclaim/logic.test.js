@@ -70,6 +70,13 @@ test("partitionClaimItems separates enabled, skipped, and unknown-store entries"
   assert.equal(plan.unknown, 1);
 });
 
+test("pickNextClaim returns no next claim for an empty toOpen list", () => {
+  const step = L.pickNextClaim([], new Set());
+  assert.equal(step.next, null);
+  assert.equal(step.openedCount, 0);
+  assert.equal(step.total, 0);
+});
+
 test("pickNextClaim advances one item at a time and tracks opened count", () => {
   const toOpen = [
     { href: "https://luna.amazon.com/claims/g1/dp/1", gameName: "Game 1", store: "GOG" },
