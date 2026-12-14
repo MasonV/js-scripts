@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Luna Autoclaim
 // @namespace    luna-autoclaim
-// @version      0.12.2
+// @version      0.12.3
 // @description  Open available Prime Gaming claim pages on Luna one at a time with per-store filtering
 // @include      /^https:\/\/luna\.amazon\.[a-z.]{2,6}\//
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -751,6 +751,7 @@
     if (toOpen.length === 0 && skipped.length === 0) {
       log('No "Claim Game" buttons found — all keys may already be redeemed');
       updateStatus("No claimable games found");
+      setButtonsEnabled(false);
       return;
     }
 
@@ -760,6 +761,7 @@
     if (toOpen.length === 0) {
       log(`All ${skipped.length} claim(s) are for stores set to Skip — nothing opened`);
       updateStatus(describePlan(plan, "Opened"));
+      setButtonsEnabled(false);
       return;
     }
 
@@ -790,8 +792,8 @@
   // Home page only: preview what "Open Next" will do under the current toggles.
   function refreshListingStatus() {
     const plan = planClaims();
-    const { next, openedCount, total } = pickNextClaim(plan.toOpen, openedUrls);
-    setButtonsEnabled(total === 0 || Boolean(next));
+    const { next, openedCount } = pickNextClaim(plan.toOpen, openedUrls);
+    setButtonsEnabled(Boolean(next));
     if (openedCount > 0) {
       const progressText = describeProgress(openedCount, plan);
       log(`Listing: ${progressText}`);
