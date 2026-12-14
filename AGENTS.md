@@ -135,14 +135,23 @@ The scripts are heavily DOM-dependent (operating on third-party page structure),
 Tests use the built-in Node runner, no dependencies:
 
 ```sh
+node --test auto-focus-search/logic.test.js
+node --test barter-bundle-scorer/logic.test.js
 node --test barter-bundle-scorer/scoring.test.js
-node --test tools/sync-blocks.test.mjs
-node --test prime-video-filter/logic.test.js
-node --test livebench-custom-weights/logic.test.js
+node --test fanatical-autoclaim/logic.test.js
 node --test humble-steam-links/logic.test.js
+node --test itch-bundle-autoclaim/logic.test.js
+node --test livebench-custom-weights/logic.test.js
+node --test luna-autoclaim/logic.test.js
+node --test odoo-heic-to-jpeg/logic.test.js
+node --test prime-video-filter/logic.test.js
+node --test tools/sync-blocks.test.mjs
+node --test yourtube/logic.test.js
+node --test yt-music-redirect/logic.test.js
+node --test ytm-data-panel/logic.test.js
 ```
 
-`prime-video-filter/logic.test.js` and `livebench-custom-weights/logic.test.js` evaluate the userscript's own `PURE LOGIC` section, so they can't drift. `scoring.test.js` instead mirrors the pure scoring functions out of the userscript, because there's no module system to import them through. **When you change the MATH or SCORING sections of `barter-bundle-scorer.user.js`, update the copies in the test file too** — nothing enforces this automatically yet.
+Every script test slices the relevant sections out of the production `.user.js` and evaluates them directly, so they can't drift; `tools/sync-blocks.test.mjs` imports the tool modules directly. `barter-bundle-scorer/scoring.test.js` slices marked regions from the production script and evaluates them in a `vm` sandbox, so it tests the shipped code rather than a hand-copy.
 
 Before publishing a userscript change, run:
 
