@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BLOCKS, SKIP_DIRS, loadTemplates, render, syncBlock, walk } from './sync-blocks.mjs'
-import { COMPARED_KEYS, parseUserscriptHeaderText, sameValues } from './check-metadata.mjs'
+import { COMPARED_KEYS, checkGrants, parseUserscriptHeaderText, sameValues, stripComments } from './check-metadata.mjs'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const templates = loadTemplates(ROOT)
@@ -89,6 +89,63 @@ test('COMPARED_KEYS includes noframes so @noframes drift is detected', () => {
 
   assert.equal(sameValues(withNoframes.meta, withoutNoframes.meta, 'noframes'), false)
   assert.equal(sameValues(withNoframes.meta, alsoWithNoframes.meta, 'noframes'), true)
+})
+
+test('stripComments removes comments but preserves strings and regex literals', () => {
+  const body = String.raw`const url = 'https://example.com/GM_addStyle' // trailing GM_addStyle
+const re = /https?:\/\/example\.com\/unsafeWindow/
+/* block unsafeWindow */
+GM_addStyle(url)`
+
+  const stripped = stripComments(body)
+  assert.equal(stripped.includes("'https://example.com/GM_addStyle'"), true)
+  assert.equal(stripped.includes('/https?:\\/\\/example\\.com\\/unsafeWindow/'), true)
+  assert.equal(stripped.includes('trailing GM_addStyle'), false)
+  assert.equal(stripped.includes('block unsafeWindow'), false)
+  assert.equal(stripComments('a/* comment */b'), 'a b')
+})
+
+test('checkGrants reports an unused unsafeWindow grant', () => {
+  assert.deepEqual(checkGrants(['unsafeWindow'], 'const title = document.title'), [
+    '@grant unsafeWindow is never used',
+  ])
+})
+
+test('checkGrants reports GM_addStyle used without its grant', () => {
+  assert.deepEqual(checkGrants([], 'GM_addStyle("body { color: red; }");'), [
+    'GM_addStyle is used in script body but missing // @grant GM_addStyle',
+  ])
+})
+
+test('checkGrants reports unsafeWindow used without its grant', () => {
+  assert.deepEqual(checkGrants([], 'const pageWindow = unsafeWindow;'), [
+    'unsafeWindow is used in script body but missing // @grant unsafeWindow',
+  ])
+})
+
+test('checkGrants ignores API names that appear only in comments', () => {
+  assert.deepEqual(checkGrants([], '// GM_addStyle\n/* unsafeWindow */\nconst x = 1'), [])
+  assert.deepEqual(checkGrants(['GM_addStyle'], '// GM_addStyle\nconst x = 1'), [
+    '@grant GM_addStyle is never used',
+  ])
+})
+
+test('checkGrants accepts a complete set of used grants', () => {
+  const body = [
+    'GM_xmlhttpRequest({});',
+    'GM_addStyle("");',
+    'GM_openInTab("https://example.com");',
+    'GM_registerMenuCommand("Run", () => {});',
+    'unsafeWindow.document.title;',
+  ].join('\n')
+
+  assert.deepEqual(
+    checkGrants(
+      ['GM_xmlhttpRequest', 'GM_addStyle', 'GM_openInTab', 'GM_registerMenuCommand', 'unsafeWindow'],
+      body,
+    ),
+    [],
+  )
 })
 
 // ═══════════════════════════════════════════════════════════════════

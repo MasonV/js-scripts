@@ -126,6 +126,164 @@ function scriptBody(text) {
   return end === -1 ? text : text.slice(end)
 }
 
+const GRANT_REQUIRED_APIS = [
+  'GM_xmlhttpRequest',
+  'GM_addStyle',
+  'GM_openInTab',
+  'GM_registerMenuCommand',
+  'unsafeWindow',
+]
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'await',
+  'case',
+  'delete',
+  'do',
+  'else',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+])
+
+// Grant names in comments must not count as usage. This scanner keeps quoted
+// strings and regex literals intact, including URLs and escaped regex slashes,
+// while replacing comments with whitespace so adjacent tokens stay separate.
+export function stripComments(source) {
+  let result = ''
+  let i = 0
+  let canStartRegex = true
+
+  while (i < source.length) {
+    const ch = source[i]
+    const next = source[i + 1]
+
+    if (ch === '/' && next === '/') {
+      i += 2
+      while (i < source.length && source[i] !== '\n') i++
+      continue
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2
+      let preservedNewline = false
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') {
+          result += '\n'
+          preservedNewline = true
+        }
+        i++
+      }
+      i = Math.min(source.length, i + 2)
+      if (!preservedNewline) result += ' '
+      continue
+    }
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch
+      const start = i++
+      while (i < source.length) {
+        if (source[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (source[i] === quote) {
+          i++
+          break
+        }
+        i++
+      }
+      result += source.slice(start, i)
+      canStartRegex = false
+      continue
+    }
+
+    if (ch === '/' && canStartRegex) {
+      const start = i++
+      let inCharacterClass = false
+      while (i < source.length) {
+        if (source[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (source[i] === '[') {
+          inCharacterClass = true
+        } else if (source[i] === ']') {
+          inCharacterClass = false
+        } else if (source[i] === '/' && !inCharacterClass) {
+          i++
+          while (i < source.length && /[a-z]/i.test(source[i])) i++
+          break
+        }
+        i++
+      }
+      result += source.slice(start, i)
+      canStartRegex = false
+      continue
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i++
+      while (i < source.length && /[\w$]/.test(source[i])) i++
+      const word = source.slice(start, i)
+      result += word
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word)
+      continue
+    }
+
+    if (/[0-9]/.test(ch)) {
+      const start = i++
+      while (i < source.length && /[\w.]/.test(source[i])) i++
+      result += source.slice(start, i)
+      canStartRegex = false
+      continue
+    }
+
+    if ((ch === '+' || ch === '-') && next === ch) {
+      result += ch + next
+      i += 2
+      canStartRegex = false
+      continue
+    }
+
+    if (ch === ')' || ch === ']' || ch === '}') {
+      canStartRegex = false
+    } else if (!/\s/.test(ch)) {
+      canStartRegex = true
+    }
+
+    result += ch
+    i++
+  }
+
+  return result
+}
+
+export function checkGrants(grants, body) {
+  const errors = []
+  const strippedBody = stripComments(body)
+
+  for (const grant of grants) {
+    if (grant === 'none') continue
+    if (!new RegExp(`\\b${grant}\\b`).test(strippedBody)) {
+      errors.push(`@grant ${grant} is never used`)
+    }
+  }
+
+  for (const api of GRANT_REQUIRED_APIS) {
+    if (new RegExp(`\\b${api}\\b`).test(strippedBody) && !grants.includes(api)) {
+      errors.push(`${api} is used in script body but missing // @grant ${api}`)
+    }
+  }
+
+  return errors
+}
+
 export function main() {
   let errors = 0
   let warnings = 0
@@ -180,13 +338,7 @@ export function main() {
           groupErrors.push('@grant GM_xmlhttpRequest requires @connect raw.githubusercontent.com')
         }
 
-        // unsafeWindow is a scope switch, not a callable API, so it's exempt.
-        for (const grant of grants) {
-          if (grant === 'unsafeWindow' || grant === 'none') continue
-          if (!new RegExp(`\\b${grant}\\b`).test(body)) {
-            groupErrors.push(`@grant ${grant} is never used`)
-          }
-        }
+        groupErrors.push(...checkGrants(grants, body))
       }
     }
 
