@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Auto Focus Search
 // @namespace    auto-focus-search
-// @version      1.1.6
+// @version      1.1.7
 // @description  Automatically detects and focuses search input fields on any webpage
 // @match        *://*/*
 // @noframes
@@ -202,7 +202,7 @@
     let _onBlur = null
 
     function highlightElement(el) {
-        if (_highlightedEl && _highlightedEl !== el) {
+        if (_highlightedEl) {
             _highlightedEl.classList.remove('afs-focused')
             _highlightedEl.removeEventListener('blur', _onBlur)
         }
@@ -470,8 +470,15 @@
         // Show
         indicator.style.opacity = '1'
         indicator.style.pointerEvents = 'auto'
-        _popoverOpen = false
-        hidePopover()
+        // Re-enabling from inside the popover should not tear it down.
+        const popover = document.getElementById(POPOVER_ID)
+        if (_popoverOpen && popover) {
+            const codeEl = popover.querySelector('.afs-popover-code')
+            if (codeEl) codeEl.textContent = label
+        } else {
+            _popoverOpen = false
+            hidePopover()
+        }
 
         // Schedule fade
         _fadeTimer = setTimeout(() => {
@@ -496,6 +503,17 @@
         const existing = document.getElementById(POPOVER_ID)
         if (existing) {
             hidePopover()
+            // Closing the popover must not leave the indicator stuck visible.
+            const indicator = document.getElementById(INDICATOR_ID)
+            if (indicator) {
+                clearTimeout(_fadeTimer)
+                _fadeTimer = setTimeout(() => {
+                    if (!_popoverOpen) {
+                        indicator.style.opacity = '0'
+                        indicator.style.pointerEvents = 'none'
+                    }
+                }, INDICATOR_FADE_MS)
+            }
             return
         }
         showPopover(label)
