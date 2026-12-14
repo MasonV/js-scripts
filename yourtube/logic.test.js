@@ -77,10 +77,12 @@ describe('parseDuration', () => {
 			['5 min', 300],
 			['5 minutes', 300],
 			['5:00', 300],
+			['1:05', 65],
 			['1h', 3600],
 			['1h30m', 5400],
 			['1h 30m', 5400],
 			['1:30:00', 5400],
+			['1:02:03', 3723],
 			['3.5m', 210],
 			['3.5 minutes', 210],
 			['3m 30s', 210],
@@ -99,7 +101,18 @@ describe('parseDuration', () => {
 	})
 
 	test('returns NaN for unparseable or trailing-garbage inputs', () => {
-		for (const bad of ['gibberish', '5x', '5heures', '1h 30', 'abc:def']) {
+		for (const bad of [
+			'gibberish',
+			'5x',
+			'5heures',
+			'1h 30',
+			'abc:def',
+			'5:99',
+			'0:60',
+			'1:60:00',
+			'16:9',
+			'1:2:3',
+		]) {
 			assert.ok(Number.isNaN(parseDuration(bad)), `Expected NaN for "${bad}"`)
 		}
 	})
