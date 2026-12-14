@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      1.2.4
+// @version      1.2.5
 // @description  YouTube without the garbage — duration filtering, and more features to come
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -338,7 +338,7 @@
 		if (raw === '') return null
 
 		// Colon notation: M:SS or H:MM:SS
-		if (/^\d+(:\d{1,2}){1,2}$/.test(raw)) {
+		if (/^\d+:[0-5]\d(?::[0-5]\d)?$/.test(raw)) {
 			const parts = raw.split(':').map(Number)
 			if (parts.some(Number.isNaN)) return NaN
 			let seconds = 0
@@ -514,7 +514,7 @@
 		// Strict duration shape: M:SS or H:MM:SS, nothing else. We use this to
 		// pull a duration out of a tile by walking text nodes when the badge
 		// element selector fails (YouTube renames wrappers periodically).
-		const DURATION_TEXT_RE = /^\d+:\d{1,2}(?::\d{1,2})?$/
+		const DURATION_TEXT_RE = /^\d+:[0-5]\d(?::[0-5]\d)?$/
 
 		let observer = null
 		let stylesInstalled = false
