@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.9
+// @version      6.7.10
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -2180,7 +2180,6 @@
   // ═══════════════════════════════════════
   function renderToolbar(app, tiers) {
     const st = _gridState;
-    const dirArrow = st.sortDir === 'desc' ? '&#9660;' : '&#9650;';
     const pagePref = loadPagePref();
 
     // Currency selector
@@ -2205,12 +2204,13 @@
       </div>
       <input type="text" id="bvg-search" placeholder="Search games..." value="${escHtml(st.search)}">
       <select id="bvg-sort-select">
-        <option value="score"${st.sortKey === 'score' ? ' selected' : ''}>Score ${st.sortKey === 'score' ? dirArrow : ''}</option>
-        <option value="title"${st.sortKey === 'title' ? ' selected' : ''}>Title ${st.sortKey === 'title' ? dirArrow : ''}</option>
-        <option value="rating"${st.sortKey === 'rating' ? ' selected' : ''}>Rating ${st.sortKey === 'rating' ? dirArrow : ''}</option>
-        <option value="reviews"${st.sortKey === 'reviews' ? ' selected' : ''}>Reviews ${st.sortKey === 'reviews' ? dirArrow : ''}</option>
-        <option value="msrp"${st.sortKey === 'msrp' ? ' selected' : ''}>MSRP ${st.sortKey === 'msrp' ? dirArrow : ''}</option>
+        <option value="score"${st.sortKey === 'score' ? ' selected' : ''}>Score</option>
+        <option value="title"${st.sortKey === 'title' ? ' selected' : ''}>Title</option>
+        <option value="rating"${st.sortKey === 'rating' ? ' selected' : ''}>Rating</option>
+        <option value="reviews"${st.sortKey === 'reviews' ? ' selected' : ''}>Reviews</option>
+        <option value="msrp"${st.sortKey === 'msrp' ? ' selected' : ''}>MSRP</option>
       </select>
+      <button type="button" class="bvg-filter-chip" id="bvg-sort-dir"></button>
       ${currencySelectHTML}
       <button type="button" class="bvg-filter-chip${st.hideOwned ? ' active' : ''}" id="bvg-toggle-owned">Hide owned</button>
       <button type="button" class="bvg-filter-chip${st.hideDLC ? ' active' : ''}" id="bvg-toggle-dlc">Hide DLC</button>
@@ -2241,13 +2241,25 @@
     });
 
     // Sort
+    const sortDirBtn = toolbar.querySelector('#bvg-sort-dir');
+    const updateSortDirBtn = () => {
+      const desc = st.sortDir === 'desc';
+      const label = desc ? 'Descending' : 'Ascending';
+      sortDirBtn.innerHTML = desc ? '&#9660; Descending' : '&#9650; Ascending';
+      sortDirBtn.title = `Sort direction: ${label}. Click to sort ${desc ? 'ascending' : 'descending'}.`;
+      sortDirBtn.setAttribute('aria-label', sortDirBtn.title);
+    };
+    updateSortDirBtn();
     toolbar.querySelector('#bvg-sort-select')?.addEventListener('change', (e) => {
-      if (st.sortKey === e.target.value) {
-        st.sortDir = st.sortDir === 'desc' ? 'asc' : 'desc';
-      } else {
-        st.sortKey = e.target.value;
-        st.sortDir = 'desc';
-      }
+      st.sortKey = e.target.value;
+      updateSortDirBtn();
+      reRenderContent();
+    });
+    sortDirBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      st.sortDir = st.sortDir === 'desc' ? 'asc' : 'desc';
+      updateSortDirBtn();
       reRenderContent();
     });
 
@@ -2523,7 +2535,8 @@
     // Sort
     const sortFns = {
       score: (a, b) => b.score - a.score,
-      title: (a, b) => a.title.localeCompare(b.title),
+      // Descending base order so the shared sortDir negation makes asc smallest-first for every key.
+      title: (a, b) => b.title.localeCompare(a.title),
       rating: (a, b) => (b.ratingPct || 0) - (a.ratingPct || 0),
       reviews: (a, b) => (b.reviews || 0) - (a.reviews || 0),
       msrp: (a, b) => (b.msrp || 0) - (a.msrp || 0),
