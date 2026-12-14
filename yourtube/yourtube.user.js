@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      1.2.5
+// @version      1.2.6
 // @description  YouTube without the garbage — duration filtering, and more features to come
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -707,12 +707,8 @@
 
 				const text = readBadgeText(badge)
 				if (text) {
-					const upper = text.toUpperCase()
-					if (upper.includes('LIVE')) return { seconds: null, kind: 'live' }
-					if (upper.includes('PREMIERE') || upper.includes('UPCOMING')) {
-						return { seconds: null, kind: 'premiere' }
-					}
-					if (upper === 'SHORTS') return { seconds: null, kind: 'short' }
+					const state = classifyStateText(text)
+					if (state) return { seconds: null, kind: state }
 
 					const seconds = parseDuration(text)
 					if (seconds != null && !Number.isNaN(seconds)) {
@@ -843,10 +839,12 @@
 		 * tile is added or removed, not on every internal lit-element churn.
 		 */
 		function isTileRelated(node) {
-			if (!node || node.nodeType !== Node.ELEMENT_NODE) return false
-			if (node.matches && node.matches(SELECTORS.tile)) return true
-			if (node.querySelector && node.querySelector(SELECTORS.tile)) return true
-			if (node.closest && node.closest(SELECTORS.tile)) return true
+			if (!node) return false
+			const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+			if (!element) return false
+			if (element.matches && element.matches(SELECTORS.tile)) return true
+			if (element.querySelector && element.querySelector(SELECTORS.tile)) return true
+			if (element.closest && element.closest(SELECTORS.tile)) return true
 			return false
 		}
 
@@ -863,6 +861,10 @@
 						scheduleScan()
 						return
 					}
+				}
+				if (isTileRelated(rec.target)) {
+					scheduleScan()
+					return
 				}
 			}
 		}
