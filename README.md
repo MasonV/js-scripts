@@ -171,7 +171,7 @@ A userscript for [Barter.vg](https://barter.vg) bundle pages that replaces the b
 - Automatic owned-game detection (via Barter's library indicator) with manual toggle
 - DLC / soundtrack / artbook detection — excluded from bundle scores
 - Tiered bundle support with per-tier average and best scores
-- Scoring presets: All-Rounder, Collector, Trader, and Raw
+- Named custom presets: save the current settings, load one, or delete it
 - Multi-currency tier price display and JSON export
 - Configurable weights, MSRP cap, confidence anchor, and Wilson-adjusted rating mode
 - One-click "Copy Summary" to clipboard
@@ -345,7 +345,7 @@ A userscript for [YouTube Music](https://music.youtube.com) that adds a single-c
 
 **Features:**
 
-- Single-click pill button anchored in the top-right of `/watch` pages — no menus, no modes
+- Single-click pill button mounted inline in the `.av-toggle` group beside Song/Video, with a top-right fixed fallback when that group isn't present — no menus, no modes
 - Launches the current track in YTMDesktop and pauses the browser tab so the desktop app plays alone
 - Uses a hidden iframe to trigger the `ytmd://play/<VideoId>[/<PlaylistId>]` protocol without navigating the tab
 - SPA-aware — mounts/unmounts on `yt-navigate-finish` so the pill only appears when there's a track to hand off

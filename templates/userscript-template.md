@@ -57,7 +57,7 @@ To change update-check behaviour for every script, edit the template and re-run 
 
 ## Shared Blocks
 
-Autoclaim-style scripts can also pull in opt-in shared blocks (panel UI, Steam and GOG redeemers) from `tools/blocks/` the same way — add `// <block-name>` / `// </block-name>` markers and run the sync. See "Shared Blocks" in `CLAUDE.md` for the list and what each expects.
+Autoclaim-style scripts can also pull in opt-in shared blocks (panel UI, Steam key redemption) from `tools/blocks/` the same way — add `// <block-name>` / `// </block-name>` markers and run the sync. See "Shared Blocks" in `CLAUDE.md` for the list and what each expects.
 
 ## Validation
 
