@@ -327,6 +327,19 @@ describe('classifyStateText and detectStateFromText', () => {
 		)
 	})
 
+	test('returns kind values consumed by readTile and ignores "Streamed LIVE"', () => {
+		const cases = [
+			['LIVE', 'live'],
+			['Premieres 12/25/25, 5:00 PM', 'premiere'],
+			['UPCOMING', 'premiere'],
+			['SHORTS', 'short'],
+			['STREAMED LIVE', null],
+		]
+		for (const [text, expected] of cases) {
+			assert.equal(classifyStateText(text), expected, `Expected ${text} -> ${expected}`)
+		}
+	})
+
 	test('skips badge nodes inside excluded title or channel containers and ignores "Streamed live"', () => {
 		const tileWithChannelBadge = makeMockTile({
 			title: 'Regular Video',
