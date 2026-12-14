@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveBench Custom Weights
 // @namespace    livebench-custom-weights
-// @version      0.2.0
+// @version      0.2.1
 // @description  Build your own score weights for the LiveBench suites and the parts beneath them, save them as profiles, and see the leaderboard re-ranked live
 // @match        https://livebench.ai/*
 // @match        https://www.livebench.ai/*
@@ -1248,9 +1248,9 @@
 		const range = el('input', {
 			type: 'range',
 			min: 0,
-			max: 5,
+			max: MAX_WEIGHT,
 			step: WEIGHT_STEP,
-			value: Math.min(value, 5),
+			value,
 			'aria-label': `${label} weight`,
 		})
 		const num = el('input', {
@@ -1272,7 +1272,7 @@
 		num.addEventListener('input', () => {
 			if (num.value.trim() === '' || !Number.isFinite(parseFloat(num.value))) return
 			setWeight(key, num.value)
-			range.value = Math.min(weightOf(state.weights, key), 5)
+			range.value = weightOf(state.weights, key)
 		})
 		// Snap a typed value back into range once the field loses focus.
 		num.addEventListener('change', () => {
@@ -1294,7 +1294,7 @@
 		for (const [key, row] of weightRows) {
 			const w = weightOf(state.weights, key)
 			row.num.value = formatWeight(w)
-			row.range.value = Math.min(w, 5)
+			row.range.value = w
 		}
 	}
 
