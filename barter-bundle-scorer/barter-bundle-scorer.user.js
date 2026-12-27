@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.11
+// @version      6.7.12
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1093,6 +1093,24 @@
       const match = text.match(/^(\d+)/);
       return match ? Number(match[1]) : null;
     };
+    // The review-less fallback has no review column to bound the scan, so accept
+    // only count shapes backed by existing tests: a bare integer, an "x"/"×"
+    // suffix, or the documented worded forms ("3 bundles", "3 (new)"). Descriptive
+    // cells ("5 cards") and year-like numbers (1900-2099) are rejected. Formats
+    // are unverified against a captured Barter page, so keep this list tight.
+    const fallbackBundledCount = (cell) => {
+      const text = String(cell.text || '').replace(/,/g, '').trim();
+      if (!text || text.includes('%')) return null;
+      if (/\d+\.\d{2}/.test(text) || /[$€£₽]/.test(text)) return null;
+      const match =
+        text.match(/^(\d+)$/) ||
+        text.match(/^(\d+)\s*[x×]$/i) ||
+        text.match(/^(\d+)\s+(?:bundles?|\(new\))$/i);
+      if (!match) return null;
+      const count = Number(match[1]);
+      if (count >= 1900 && count <= 2099) return null;
+      return count;
+    };
     let reviewIndex = knownReviewIndex;
     let msrpIndex = -1;
     let msrp = null;
@@ -1150,9 +1168,10 @@
         }
       }
     } else if (msrpIndex >= 0) {
-      // No review cell: the rightmost numeric cell left of MSRP is the count.
+      // No review cell to bound the scan: accept only unambiguous count shapes so
+      // descriptive ("5 cards") and year-like ("2019") cells are skipped.
       for (let i = msrpIndex - 1; i >= 0; i--) {
-        const count = bundledCount(cells[i]);
+        const count = fallbackBundledCount(cells[i]);
         if (count != null) {
           bundledTimes = count;
           break;

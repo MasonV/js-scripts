@@ -736,6 +736,33 @@ describe('scanRowColumns', () => {
     assert.equal(scan.bundledTimes, 2);
   });
 
+  it('rejects a descriptive cards cell in the review-less Bundled fallback', () => {
+    const scan = scanRowColumns(row(['Mystery', '5 cards', '$19.99']));
+    assert.equal(scan.reviewIndex, -1);
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, null);
+  });
+
+  it('rejects a year-like cell in the review-less Bundled fallback', () => {
+    const scan = scanRowColumns(row(['Mystery', '2019', '$19.99']));
+    assert.equal(scan.reviewIndex, -1);
+    assert.equal(scan.msrp, 19.99);
+    assert.equal(scan.bundledTimes, null);
+  });
+
+  it('reads bare and suffixed counts in the review-less Bundled fallback', () => {
+    assert.equal(scanRowColumns(row(['Mystery', '3', '$19.99'])).bundledTimes, 3);
+    assert.equal(scanRowColumns(row(['Mystery', '3x', '$19.99'])).bundledTimes, 3);
+    assert.equal(scanRowColumns(row(['Mystery', '3×', '$19.99'])).bundledTimes, 3);
+  });
+
+  it('keeps scanning past descriptive or year-like cells in the review-less fallback', () => {
+    assert.equal(scanRowColumns(row(['Mystery', '5 cards', '3', '$19.99'])).bundledTimes, 3);
+    assert.equal(scanRowColumns(row(['Mystery', '3', '5 cards', '$19.99'])).bundledTimes, 3);
+    assert.equal(scanRowColumns(row(['Mystery', '2019', '3', '$19.99'])).bundledTimes, 3);
+    assert.equal(scanRowColumns(row(['Mystery', '3', '2019', '$19.99'])).bundledTimes, 3);
+  });
+
   it('reads the Bundled count when a review cell has no MSRP', () => {
     const scan = scanRowColumns(row(['Portal 2', '88% (1,234)', '3']));
     assert.equal(scan.reviewIndex, 1);
