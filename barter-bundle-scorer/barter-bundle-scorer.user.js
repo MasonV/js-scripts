@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.12
+// @version      6.7.13
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -1296,24 +1296,31 @@
         // Extract a clean label: text before first price/currency indicator
         const labelMatch = text.match(/^(.+?)(?:\s*[:|\-]\s*(?:\d|[$€£₽CA])|$)/);
         const label = labelMatch ? labelMatch[1].replace(/\s*[:|\-–—]\s*$/, '').trim() : text.substring(0, 40);
-        // Prefer USD, then the first currency detected (e.g. CAD/AUD-only headers).
-        const tierPrice = Object.keys(prices).length > 0
-          ? (prices.USD ?? prices[Object.keys(prices)[0]] ?? null)
+        // Prefer USD, then the first currency detected. Record which currency
+        // landed in tier.price so consumers never label a CAD/AUD amount with $.
+        const detectedCurrencies = Object.keys(prices);
+        const priceCurrency = detectedCurrencies.length > 0
+          ? (prices.USD != null ? 'USD' : detectedCurrencies[0])
           : null;
+        const tierPrice = priceCurrency != null ? prices[priceCurrency] : null;
         currentTier = {
           name: text.substring(0, 80),
           label: label || text.substring(0, 40),
           price: tierPrice,
+          priceCurrency: priceCurrency,
           prices: prices,
           tr: tr,
           games: [],
         };
         tiers.push(currentTier);
-        log(`Tier detected: "${label}" price=$${tierPrice} from text: "${text.substring(0, 120)}"`);
+        log(`Tier detected: "${label}" price=${priceCurrency ? `${priceCurrency} ` : ''}${tierPrice} from text: "${text.substring(0, 120)}"`);
       } else if (type === ROW_GAME && currentTier) {
         currentTier.games.push(tr);
         tr.dataset.bvgTier = currentTier.name;
-        if (currentTier.price != null) tr.dataset.bvgTierPrice = String(currentTier.price);
+        if (currentTier.price != null) {
+          tr.dataset.bvgTierPrice = String(currentTier.price);
+          tr.dataset.bvgTierPriceCurrency = currentTier.priceCurrency || '';
+        }
       }
     }
     return tiers;
@@ -1582,7 +1589,9 @@
     if (Array.isArray(tiers)) {
       const tierPrices = [];
       for (const t of tiers) {
-        const raw = typeof t === 'number' ? t : t?.price;
+        // Bundle cost feeds USD comparisons (deal quality, % saved), so a
+        // non-USD tier price must not seed it.
+        const raw = tierUsdPrice(t);
         const n = typeof raw === 'number' ? raw : parseFloat(raw);
         if (Number.isFinite(n) && n > 0 && n < 500) tierPrices.push(n);
       }
@@ -1736,20 +1745,50 @@
   }
   function saveCurrencyPref(c) { safeStorageSet(STORAGE_KEY_CURRENCY, c); }
   function resolveTierPrice(tier, currencyPref) {
-    if (!tier.prices || !Object.keys(tier.prices).length) {
-      return tier.price != null ? { amount: tier.price, symbol: '$' } : null;
+    if (!tier) return null;
+    if (tier.prices && Object.keys(tier.prices).length) {
+      if (currencyPref && tier.prices[currencyPref] != null) {
+        return { amount: tier.prices[currencyPref], symbol: tierCurrencySymbol(currencyPref), currency: currencyPref };
+      }
+      if (tier.prices.USD != null) return { amount: tier.prices.USD, symbol: '$', currency: 'USD' };
+      const first = Object.keys(tier.prices)[0];
+      if (first) {
+        return { amount: tier.prices[first], symbol: tierCurrencySymbol(first), currency: first };
+      }
     }
-    if (currencyPref && tier.prices[currencyPref] != null) {
-      const def = CURRENCY_DEFS.find(c => c.code === currencyPref);
-      return { amount: tier.prices[currencyPref], symbol: def ? def.symbol : currencyPref };
+    if (tier.price != null) {
+      // Scalar-only tiers keep the currency recorded at detection time; treat
+      // an unrecorded currency as USD for older/synthetic tier objects.
+      const code = tier.priceCurrency || 'USD';
+      return { amount: tier.price, symbol: tierCurrencySymbol(code), currency: code };
     }
-    if (tier.prices.USD != null) return { amount: tier.prices.USD, symbol: '$' };
-    const first = Object.keys(tier.prices)[0];
-    if (first) {
-      const def = CURRENCY_DEFS.find(c => c.code === first);
-      return { amount: tier.prices[first], symbol: def ? def.symbol : first };
+    return null;
+  }
+  function tierCurrencySymbol(code) {
+    const def = CURRENCY_DEFS.find(c => c.code === code);
+    return def ? def.symbol : code;
+  }
+  // USD-only tier price for comparisons against USD MSRP or bundle cost.
+  // Returns null when the tier has no USD price so callers omit the stat
+  // instead of inventing an exchange rate.
+  function tierUsdPrice(tier) {
+    if (typeof tier === 'number') return Number.isFinite(tier) ? tier : null;
+    if (!tier || typeof tier !== 'object') return null;
+    const hasPrices = tier.prices && Object.keys(tier.prices).length > 0;
+    let raw = null;
+    if (hasPrices) {
+      raw = tier.prices.USD;
+    } else if (tier.price != null && (!tier.priceCurrency || tier.priceCurrency === 'USD')) {
+      raw = tier.price;
     }
-    return tier.price != null ? { amount: tier.price, symbol: '$' } : null;
+    if (raw == null) return null;
+    const n = typeof raw === 'number' ? raw : parseFloat(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  function formatTierSavings(tier, tierMsrp) {
+    const usd = tierUsdPrice(tier);
+    if (usd == null || !(tierMsrp > 0)) return '';
+    return `${(((tierMsrp - usd) / tierMsrp) * 100).toFixed(0)}% saved`;
   }
   function formatTierPrice(tier, currencyPref) {
     const resolved = resolveTierPrice(tier, currencyPref);
@@ -2064,8 +2103,7 @@
         const tierAvg = tierGames.length > 0 ? tierGames.reduce((s, g) => s + g.score, 0) / tierGames.length : 0;
         const fmtPrice = formatTierPrice(t, currPref);
         const pricePerGame = formatTierPricePerGame(t, tierGames.length, currPref);
-        const tierSaved = tierMsrp > 0 && t.price != null
-          ? `${(((tierMsrp - t.price) / tierMsrp) * 100).toFixed(0)}% saved` : '';
+        const tierSaved = formatTierSavings(t, tierMsrp);
         const avgColor = ratingColor(tierAvg);
         return `<div class="bvg-tier-strip-item">
           <div class="bvg-tsi-label">${escHtml(t.label || t.name)}</div>

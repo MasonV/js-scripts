@@ -53,11 +53,11 @@ const sandbox = {
   safeStorageSet: (k, v) => localStore.set(k, String(v)),
 };
 vm.createContext(sandbox);
-vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, scanRowColumns, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, formatTierPricePerGame, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
+vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, scanRowColumns, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, formatTierPricePerGame, tierUsdPrice, formatTierSavings, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
 const {
   clamp01, confidenceFromReviews: confidenceFromProductionReviews, wilsonLowerBound, parseReviewCellText: parseProductionReviewCellText, scanRowColumns, classifyItem: classifyProductionItem,
   scoreGame: scoreProductionGame, scoreColor, scoreBg, scoreTierLabel, ratingColor,
-  formatBreakdown, formatTierPrice, formatTierPricePerGame, detectTiers, parseBundleCostFromText, detectBundleCost,
+  formatBreakdown, formatTierPrice, formatTierPricePerGame, tierUsdPrice, formatTierSavings, detectTiers, parseBundleCostFromText, detectBundleCost,
   computeBundleScores: computeProductionBundleScores,
   buildStatsDashboardHTML: buildProductionStatsDashboardHTML,
   reRenderStats, hideOriginalPage, showOriginalPage,
@@ -510,8 +510,15 @@ describe('detectTiers currency parsing', () => {
     assert.equal(tier.prices.USD, undefined);
     assert.equal(tier.prices.CAD, 14.99);
     assert.equal(tier.price, 14.99);
+    assert.equal(tier.priceCurrency, 'CAD');
     assert.equal(tier.label, 'Tier 1');
     assert.equal(formatTierPrice(tier, 'CAD'), 'C$14.99');
+    assert.equal(formatTierPrice(tier, 'USD'), 'C$14.99');
+    assert.equal(formatTierPricePerGame(tier, 1, ''), 'C$14.99/game');
+    assert.equal(formatTierPricePerGame(tier, 1, 'USD'), 'C$14.99/game');
+    assert.doesNotMatch(formatTierPricePerGame(tier, 1, 'USD'), /^\$/);
+    assert.equal(tierUsdPrice(tier), null);
+    assert.equal(formatTierSavings(tier, 20), '');
   });
 
   it('parses an AUD-only tier header without fabricating a USD price', () => {
@@ -519,8 +526,12 @@ describe('detectTiers currency parsing', () => {
     assert.equal(tier.prices.USD, undefined);
     assert.equal(tier.prices.AUD, 19.99);
     assert.equal(tier.price, 19.99);
+    assert.equal(tier.priceCurrency, 'AUD');
     assert.equal(tier.label, 'Tier 1');
     assert.equal(formatTierPrice(tier, 'AUD'), 'A$19.99');
+    assert.equal(formatTierPricePerGame(tier, 1, 'AUD'), 'A$19.99/game');
+    assert.equal(tierUsdPrice(tier), null);
+    assert.equal(formatTierSavings(tier, 20), '');
   });
 
   it('prefers the real USD price when a CAD price precedes it', () => {
@@ -528,21 +539,28 @@ describe('detectTiers currency parsing', () => {
     assert.equal(tier.prices.CAD, 14.99);
     assert.equal(tier.prices.USD, 10.99);
     assert.equal(tier.price, 10.99);
+    assert.equal(tier.priceCurrency, 'USD');
     assert.equal(tier.label, 'Tier 1');
     assert.equal(formatTierPrice(tier, 'USD'), '$10.99');
     assert.equal(formatTierPrice(tier, 'CAD'), 'C$14.99');
+    assert.equal(formatTierPricePerGame(tier, 1, ''), '$10.99/game');
+    assert.equal(formatTierPricePerGame(tier, 1, 'CAD'), 'C$14.99/game');
+    assert.equal(tierUsdPrice(tier), 10.99);
+    assert.equal(formatTierSavings(tier, 20), '45% saved');
   });
 
   it('still parses a plain USD tier header', () => {
     const [tier] = detectTiers(tierTable('Tier 1: $10.99'));
     assert.equal(tier.prices.USD, 10.99);
     assert.equal(tier.price, 10.99);
+    assert.equal(tier.priceCurrency, 'USD');
   });
 
   it('parses a US$ tier header as USD', () => {
     const [tier] = detectTiers(tierTable('Tier 1: US$10.99'));
     assert.equal(tier.prices.USD, 10.99);
     assert.equal(tier.price, 10.99);
+    assert.equal(tier.priceCurrency, 'USD');
     assert.equal(formatTierPrice(tier, 'USD'), '$10.99');
   });
 
@@ -550,10 +568,55 @@ describe('detectTiers currency parsing', () => {
     const [nzTier] = detectTiers(tierTable('Tier 1: NZ$19.99'));
     assert.equal(nzTier.prices.USD, undefined);
     assert.equal(nzTier.price, null);
+    assert.equal(nzTier.priceCurrency, null);
 
     const [hkTier] = detectTiers(tierTable('Tier 1: HK$99.99'));
     assert.equal(hkTier.prices.USD, undefined);
     assert.equal(hkTier.price, null);
+    assert.equal(hkTier.priceCurrency, null);
+  });
+});
+
+describe('tierUsdPrice and formatTierSavings', () => {
+  it('uses only prices.USD when a prices map exists', () => {
+    assert.equal(tierUsdPrice({ price: 10.99, priceCurrency: 'USD', prices: { USD: 10.99, CAD: 14.99 } }), 10.99);
+    assert.equal(tierUsdPrice({ prices: { USD: '10.99' } }), 10.99);
+    assert.equal(tierUsdPrice({ price: 14.99, priceCurrency: 'CAD', prices: { CAD: 14.99 } }), null);
+    assert.equal(tierUsdPrice({ price: 14.99, priceCurrency: 'USD', prices: { CAD: 14.99 } }), null);
+    assert.equal(tierUsdPrice({ prices: { USD: 'nope' } }), null);
+  });
+
+  it('accepts legacy scalar tiers without a recorded currency as USD', () => {
+    assert.equal(tierUsdPrice(9.99), 9.99);
+    assert.equal(tierUsdPrice({ price: 4.99 }), 4.99);
+    assert.equal(tierUsdPrice({ price: '4.99' }), 4.99);
+    assert.equal(tierUsdPrice({ price: 4.99, priceCurrency: 'USD' }), 4.99);
+    assert.equal(tierUsdPrice({ price: 4.99, prices: {} }), 4.99);
+    assert.equal(tierUsdPrice({ price: 4.99, prices: null }), 4.99);
+  });
+
+  it('returns null for non-USD scalars, missing values, and non-finite numbers', () => {
+    assert.equal(tierUsdPrice({ price: 14.99, priceCurrency: 'CAD' }), null);
+    assert.equal(tierUsdPrice({ price: 14.99, priceCurrency: 'AUD', prices: {} }), null);
+    assert.equal(tierUsdPrice(null), null);
+    assert.equal(tierUsdPrice(undefined), null);
+    assert.equal(tierUsdPrice('9.99'), null);
+    assert.equal(tierUsdPrice(NaN), null);
+    assert.equal(tierUsdPrice(Infinity), null);
+    assert.equal(tierUsdPrice({}), null);
+    assert.equal(tierUsdPrice({ price: NaN }), null);
+    assert.equal(tierUsdPrice({ price: 'abc' }), null);
+  });
+
+  it('computes % saved only from USD and omits it otherwise', () => {
+    const usdTier = { price: 10, priceCurrency: 'USD', prices: { USD: 10, CAD: 14 } };
+    assert.equal(formatTierSavings(usdTier, 20), '50% saved');
+    assert.equal(formatTierSavings(usdTier, 10), '0% saved');
+    assert.equal(formatTierSavings({ price: 14, priceCurrency: 'CAD', prices: { CAD: 14 } }, 20), '');
+    assert.equal(formatTierSavings(usdTier, 0), '');
+    assert.equal(formatTierSavings(usdTier, -5), '');
+    assert.equal(formatTierSavings(usdTier, NaN), '');
+    assert.equal(formatTierSavings(null, 20), '');
   });
 });
 
@@ -831,6 +894,19 @@ describe('parseBundleCostFromText and detectBundleCost', () => {
     );
   });
 
+  it('falls back only to USD tier prices, ignoring non-USD tiers', () => {
+    assert.equal(
+      parseBundleCostFromText('Pick a tier', [
+        { price: 14.99, priceCurrency: 'CAD', prices: { CAD: 14.99 } },
+        { price: 19.99, priceCurrency: 'AUD', prices: { AUD: 19.99 } },
+      ]),
+      null,
+    );
+    const cadTier = { price: 14.99, priceCurrency: 'CAD', prices: { CAD: 14.99 } };
+    const usdTier = { price: 10.99, priceCurrency: 'USD', prices: { CAD: 14.99, USD: 10.99 } };
+    assert.equal(parseBundleCostFromText('Pick a tier', [cadTier, usdTier]), 10.99);
+  });
+
   it('returns null when neither text nor tiers contain a valid cost', () => {
     assert.equal(parseBundleCostFromText(''), null);
     assert.equal(parseBundleCostFromText(null, null), null);
@@ -907,6 +983,23 @@ describe('buildStatsDashboardHTML pctSaved and dealQuality rendering', () => {
     } finally {
       sandbox._gridState.currency = 'USD';
     }
+  });
+
+  it('shows a CAD-only tier price in CAD and omits % saved', () => {
+    const tr = { dataset: { bvgTier: 'Tier 1' } };
+    const scored = [
+      { title: 'Game A', itemType: 'game', score: 85, msrp: 20, ratingPct: 90, wishlistedDOM: false, tr },
+    ];
+    const tiers = [
+      { name: 'Tier 1', label: 'Tier 1', price: 14.99, priceCurrency: 'CAD', prices: { CAD: 14.99 }, games: [tr] },
+    ];
+    const bundleScores = computeBundleScores(scored, new Set(), DEFAULT_SETTINGS, null);
+    sandbox._gridState.currency = 'USD';
+    const html = buildStatsDashboardHTML(bundleScores, scored, tiers, { bundleCost: null });
+    assert.match(html, /C\$14\.99/);
+    assert.match(html, /C\$14\.99\/game/);
+    assert.doesNotMatch(html, /(?<![A-Z])\$14\.99/);
+    assert.doesNotMatch(html, /% saved/);
   });
 });
 
@@ -1326,6 +1419,24 @@ describe('renderGameGrid tier headers', () => {
     assert.match(container.innerHTML, /<span class="bvg-ts-stat-val">2<\/span> games \+ 1 DLC/);
     assert.match(container.innerHTML, /C\$9\.00\/game/);
     assert.doesNotMatch(container.innerHTML, /\$6\.00\/game/);
+  });
+
+  it('shows a CAD-only tier price per game with its own symbol in the grid header', () => {
+    const { renderGameGrid: renderGrid } = createGameGridHarness();
+    const tr = { dataset: { bvgTier: 'Tier 1' } };
+    const scored = [
+      { title: 'Game A', itemType: 'game', score: 80, msrp: 20, ratingPct: 85, tr },
+    ];
+    const tiers = [
+      { name: 'Tier 1', label: 'Tier 1', price: 14.99, priceCurrency: 'CAD', prices: { CAD: 14.99 }, games: [tr] },
+    ];
+    const container = { innerHTML: '', querySelectorAll: () => [] };
+
+    renderGrid(container, scored, new Set(), tiers);
+
+    assert.match(container.innerHTML, /C\$14\.99/);
+    assert.match(container.innerHTML, /C\$14\.99\/game/);
+    assert.doesNotMatch(container.innerHTML, /(?<![A-Z])\$14\.99/);
   });
 
   it('omits the DLC suffix when every row in the tier is a game', () => {
