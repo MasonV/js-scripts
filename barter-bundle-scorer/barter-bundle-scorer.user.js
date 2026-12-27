@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.10
+// @version      6.7.13
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -763,6 +763,7 @@
   // so users know settings won't persist.
   // ═══════════════════════════════════════
   let _storageAvailable = true;
+  let _storageFailed = false;
   (function probeStorage() {
     const testKey = '__bvg_storage_probe__';
     try {
@@ -770,32 +771,36 @@
       localStorage.removeItem(testKey);
     } catch (e) {
       _storageAvailable = false;
+      _storageFailed = true;
       warn('localStorage unavailable — settings will not persist.', e.message || e);
     }
   })();
 
-  // Wrapper for localStorage.setItem that warns once per session on failure
-  let _storageWarningShown = false;
+  // The one-time console warning is separate from the failure state: renderApp
+  // clears the app on every re-render and must restore the banner each time.
+  let _storageWarnLogged = false;
   function safeStorageSet(key, value) {
     if (!_storageAvailable) return;
     try {
       localStorage.setItem(key, value);
     } catch (e) {
-      if (!_storageWarningShown) {
-        _storageWarningShown = true;
+      _storageFailed = true;
+      if (!_storageWarnLogged) {
+        _storageWarnLogged = true;
         warn(`Failed to write "${key}" — quota exceeded or storage blocked.`, e.message || e);
-        showStorageWarning();
       }
+      showStorageWarning();
     }
   }
 
   function showStorageWarning() {
     const app = document.getElementById('bvg-app');
-    if (!app) return;
-    const warn = document.createElement('div');
-    warn.style.cssText = 'background:#2d1b1b;border:1px solid #8a1f1f;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:11px;color:#f0a0a0;';
-    warn.textContent = '⚠ Storage unavailable — your settings and owned-game overrides will not persist. Check browser privacy settings or quota.';
-    app.prepend(warn);
+    if (!app || app.querySelector('.bvg-storage-warning')) return;
+    const banner = document.createElement('div');
+    banner.className = 'bvg-storage-warning';
+    banner.style.cssText = 'background:#2d1b1b;border:1px solid #8a1f1f;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:11px;color:#f0a0a0;';
+    banner.textContent = '⚠ Storage unavailable — your settings and owned-game overrides will not persist. Check browser privacy settings or quota.';
+    app.prepend(banner);
   }
 
   // ═══════════════════════════════════════
@@ -1088,6 +1093,24 @@
       const match = text.match(/^(\d+)/);
       return match ? Number(match[1]) : null;
     };
+    // The review-less fallback has no review column to bound the scan, so accept
+    // only count shapes backed by existing tests: a bare integer, an "x"/"×"
+    // suffix, or the documented worded forms ("3 bundles", "3 (new)"). Descriptive
+    // cells ("5 cards") and year-like numbers (1900-2099) are rejected. Formats
+    // are unverified against a captured Barter page, so keep this list tight.
+    const fallbackBundledCount = (cell) => {
+      const text = String(cell.text || '').replace(/,/g, '').trim();
+      if (!text || text.includes('%')) return null;
+      if (/\d+\.\d{2}/.test(text) || /[$€£₽]/.test(text)) return null;
+      const match =
+        text.match(/^(\d+)$/) ||
+        text.match(/^(\d+)\s*[x×]$/i) ||
+        text.match(/^(\d+)\s+(?:bundles?|\(new\))$/i);
+      if (!match) return null;
+      const count = Number(match[1]);
+      if (count >= 1900 && count <= 2099) return null;
+      return count;
+    };
     let reviewIndex = knownReviewIndex;
     let msrpIndex = -1;
     let msrp = null;
@@ -1145,9 +1168,10 @@
         }
       }
     } else if (msrpIndex >= 0) {
-      // No review cell: the rightmost numeric cell left of MSRP is the count.
+      // No review cell to bound the scan: accept only unambiguous count shapes so
+      // descriptive ("5 cards") and year-like ("2019") cells are skipped.
       for (let i = msrpIndex - 1; i >= 0; i--) {
-        const count = bundledCount(cells[i]);
+        const count = fallbackBundledCount(cells[i]);
         if (count != null) {
           bundledTimes = count;
           break;
@@ -1272,24 +1296,31 @@
         // Extract a clean label: text before first price/currency indicator
         const labelMatch = text.match(/^(.+?)(?:\s*[:|\-]\s*(?:\d|[$€£₽CA])|$)/);
         const label = labelMatch ? labelMatch[1].replace(/\s*[:|\-–—]\s*$/, '').trim() : text.substring(0, 40);
-        // Prefer USD, then the first currency detected (e.g. CAD/AUD-only headers).
-        const tierPrice = Object.keys(prices).length > 0
-          ? (prices.USD ?? prices[Object.keys(prices)[0]] ?? null)
+        // Prefer USD, then the first currency detected. Record which currency
+        // landed in tier.price so consumers never label a CAD/AUD amount with $.
+        const detectedCurrencies = Object.keys(prices);
+        const priceCurrency = detectedCurrencies.length > 0
+          ? (prices.USD != null ? 'USD' : detectedCurrencies[0])
           : null;
+        const tierPrice = priceCurrency != null ? prices[priceCurrency] : null;
         currentTier = {
           name: text.substring(0, 80),
           label: label || text.substring(0, 40),
           price: tierPrice,
+          priceCurrency: priceCurrency,
           prices: prices,
           tr: tr,
           games: [],
         };
         tiers.push(currentTier);
-        log(`Tier detected: "${label}" price=$${tierPrice} from text: "${text.substring(0, 120)}"`);
+        log(`Tier detected: "${label}" price=${priceCurrency ? `${priceCurrency} ` : ''}${tierPrice} from text: "${text.substring(0, 120)}"`);
       } else if (type === ROW_GAME && currentTier) {
         currentTier.games.push(tr);
         tr.dataset.bvgTier = currentTier.name;
-        if (currentTier.price != null) tr.dataset.bvgTierPrice = String(currentTier.price);
+        if (currentTier.price != null) {
+          tr.dataset.bvgTierPrice = String(currentTier.price);
+          tr.dataset.bvgTierPriceCurrency = currentTier.priceCurrency || '';
+        }
       }
     }
     return tiers;
@@ -1558,7 +1589,9 @@
     if (Array.isArray(tiers)) {
       const tierPrices = [];
       for (const t of tiers) {
-        const raw = typeof t === 'number' ? t : t?.price;
+        // Bundle cost feeds USD comparisons (deal quality, % saved), so a
+        // non-USD tier price must not seed it.
+        const raw = tierUsdPrice(t);
         const n = typeof raw === 'number' ? raw : parseFloat(raw);
         if (Number.isFinite(n) && n > 0 && n < 500) tierPrices.push(n);
       }
@@ -1711,23 +1744,60 @@
     try { return localStorage.getItem(STORAGE_KEY_CURRENCY) || ''; } catch { return ''; }
   }
   function saveCurrencyPref(c) { safeStorageSet(STORAGE_KEY_CURRENCY, c); }
+  function resolveTierPrice(tier, currencyPref) {
+    if (!tier) return null;
+    if (tier.prices && Object.keys(tier.prices).length) {
+      if (currencyPref && tier.prices[currencyPref] != null) {
+        return { amount: tier.prices[currencyPref], symbol: tierCurrencySymbol(currencyPref), currency: currencyPref };
+      }
+      if (tier.prices.USD != null) return { amount: tier.prices.USD, symbol: '$', currency: 'USD' };
+      const first = Object.keys(tier.prices)[0];
+      if (first) {
+        return { amount: tier.prices[first], symbol: tierCurrencySymbol(first), currency: first };
+      }
+    }
+    if (tier.price != null) {
+      // Scalar-only tiers keep the currency recorded at detection time; treat
+      // an unrecorded currency as USD for older/synthetic tier objects.
+      const code = tier.priceCurrency || 'USD';
+      return { amount: tier.price, symbol: tierCurrencySymbol(code), currency: code };
+    }
+    return null;
+  }
+  function tierCurrencySymbol(code) {
+    const def = CURRENCY_DEFS.find(c => c.code === code);
+    return def ? def.symbol : code;
+  }
+  // USD-only tier price for comparisons against USD MSRP or bundle cost.
+  // Returns null when the tier has no USD price so callers omit the stat
+  // instead of inventing an exchange rate.
+  function tierUsdPrice(tier) {
+    if (typeof tier === 'number') return Number.isFinite(tier) ? tier : null;
+    if (!tier || typeof tier !== 'object') return null;
+    const hasPrices = tier.prices && Object.keys(tier.prices).length > 0;
+    let raw = null;
+    if (hasPrices) {
+      raw = tier.prices.USD;
+    } else if (tier.price != null && (!tier.priceCurrency || tier.priceCurrency === 'USD')) {
+      raw = tier.price;
+    }
+    if (raw == null) return null;
+    const n = typeof raw === 'number' ? raw : parseFloat(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  function formatTierSavings(tier, tierMsrp) {
+    const usd = tierUsdPrice(tier);
+    if (usd == null || !(tierMsrp > 0)) return '';
+    return `${(((tierMsrp - usd) / tierMsrp) * 100).toFixed(0)}% saved`;
+  }
   function formatTierPrice(tier, currencyPref) {
-    if (!tier.prices || !Object.keys(tier.prices).length) {
-      return tier.price != null ? `$${tier.price.toFixed(2)}` : null;
-    }
-    if (currencyPref && tier.prices[currencyPref] != null) {
-      const def = CURRENCY_DEFS.find(c => c.code === currencyPref);
-      const sym = def ? def.symbol : currencyPref;
-      return `${sym}${tier.prices[currencyPref].toFixed(2)}`;
-    }
-    if (tier.prices.USD != null) return `$${tier.prices.USD.toFixed(2)}`;
-    const first = Object.keys(tier.prices)[0];
-    if (first) {
-      const def = CURRENCY_DEFS.find(c => c.code === first);
-      const sym = def ? def.symbol : first;
-      return `${sym}${tier.prices[first].toFixed(2)}`;
-    }
-    return tier.price != null ? `$${tier.price.toFixed(2)}` : null;
+    const resolved = resolveTierPrice(tier, currencyPref);
+    return resolved ? `${resolved.symbol}${resolved.amount.toFixed(2)}` : null;
+  }
+  function formatTierPricePerGame(tier, gameCount, currencyPref) {
+    if (!(gameCount > 0)) return '';
+    const resolved = resolveTierPrice(tier, currencyPref);
+    return resolved ? `${resolved.symbol}${(resolved.amount / gameCount).toFixed(2)}/game` : '';
   }
   function collectAvailableCurrencies(tiers) {
     const seen = new Set();
@@ -1950,11 +2020,8 @@
     renderToolbar(app, tiers);
     renderContent(app, scored, ownedSet, tiers);
 
-    // Show storage warning if needed
-    if (!_storageAvailable && !_storageWarningShown) {
-      _storageWarningShown = true;
-      showStorageWarning();
-    }
+    // Re-render clears the app, so restore the banner whenever storage is failing.
+    if (_storageFailed) showStorageWarning();
   }
 
   // ═══════════════════════════════════════
@@ -1990,7 +2057,7 @@
     const normView = normalizeStatsViewState(viewState);
     const hiddenSet = new Set(normView.hiddenCards);
     const { bundleRating, depthRating, personalRating, topMain, dealQuality, unownedMsrpSum } = bundleScores;
-    const ownedSet = _appRefs.ownedSet;
+    const ownedSet = _appRefs.ownedSet || new Set();
     const games = scored.filter(g => g.itemType === 'game');
     const ownedCount = games.filter(g => ownedSet.has(g.title)).length;
     const gameCount = games.length;
@@ -2035,10 +2102,8 @@
         const tierMsrp = tierGames.reduce((s, g) => s + (g.msrp || 0), 0);
         const tierAvg = tierGames.length > 0 ? tierGames.reduce((s, g) => s + g.score, 0) / tierGames.length : 0;
         const fmtPrice = formatTierPrice(t, currPref);
-        const pricePerGame = t.price != null && tierGames.length > 0
-          ? `$${(t.price / tierGames.length).toFixed(2)}/game` : '';
-        const tierSaved = tierMsrp > 0 && t.price != null
-          ? `${(((tierMsrp - t.price) / tierMsrp) * 100).toFixed(0)}% saved` : '';
+        const pricePerGame = formatTierPricePerGame(t, tierGames.length, currPref);
+        const tierSaved = formatTierSavings(t, tierMsrp);
         const avgColor = ratingColor(tierAvg);
         return `<div class="bvg-tier-strip-item">
           <div class="bvg-tsi-label">${escHtml(t.label || t.name)}</div>
@@ -2585,17 +2650,17 @@
 
         const tierGames = group.games;
         const tierGamesScorable = tierGames.filter(g => g.itemType === 'game');
+        const tierOtherCount = tierGames.length - tierGamesScorable.length;
         const tierAvg = tierGamesScorable.length > 0
           ? tierGamesScorable.reduce((s, g) => s + g.score, 0) / tierGamesScorable.length : 0;
         const tierMsrp = tierGamesScorable.reduce((s, g) => s + (g.msrp || 0), 0);
         const fmtPrice = formatTierPrice(t, st.currency);
-        const pricePerGame = t.price != null && tierGamesScorable.length > 0
-          ? `$${(t.price / tierGamesScorable.length).toFixed(2)}/game` : '';
+        const pricePerGame = formatTierPricePerGame(t, tierGamesScorable.length, st.currency);
         const avgColor = ratingColor(tierAvg);
 
         // Build stat chips for the section header
         const statChips = [];
-        statChips.push(`<span class="bvg-ts-stat-val">${tierGames.length}</span> game${tierGames.length !== 1 ? 's' : ''}`);
+        statChips.push(`<span class="bvg-ts-stat-val">${tierGamesScorable.length}</span> game${tierGamesScorable.length !== 1 ? 's' : ''}${tierOtherCount > 0 ? ` + ${tierOtherCount} DLC` : ''}`);
         statChips.push(`Avg <span class="bvg-ts-stat-val" style="color:${avgColor}">${tierAvg.toFixed(0)}</span>`);
         if (pricePerGame) statChips.push(`<span class="bvg-ts-stat-val">${pricePerGame}</span>`);
         statChips.push(`MSRP <span class="bvg-ts-stat-val">$${tierMsrp.toFixed(0)}</span>`);
