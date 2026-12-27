@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="js-scripts">
+  <title>js-scripts</title>
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#1b2839" stroke="#f2b23a" stroke-width="1.6"/>
+  <rect x="7.5" y="7.5" width="17" height="17" fill="#f9efd6"/>
+  <rect x="5.5" y="4.2" width="21" height="5" rx="2.5" fill="#fff7e2" stroke="#d9a441" stroke-width="0.8"/>
+  <rect x="5.5" y="22.8" width="21" height="5" rx="2.5" fill="#fff7e2" stroke="#d9a441" stroke-width="0.8"/>
+  <circle cx="8" cy="6.7" r="1.15" fill="#d9a441"/>
+  <circle cx="8" cy="25.3" r="1.15" fill="#d9a441"/>
+  <path d="M12.3 9.6c-1.5 0-2.5.9-2.5 2.3v2.2c0 1-.7 1.7-1.7 1.9 1 .2 1.7.9 1.7 1.9v2.2c0 1.4 1 2.3 2.5 2.3" fill="none" stroke="#243247" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19.7 9.6c1.5 0 2.5.9 2.5 2.3v2.2c0 1 .7 1.7 1.7 1.9-1 .2-1.7.9-1.7 1.9v2.2c0 1.4-1 2.3-2.5 2.3" fill="none" stroke="#243247" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17.3 9.8 13.2 16.2h2.8l-1.4 6.2 4.4-6.9h-2.8z" fill="#f6b238" stroke="#b9760a" stroke-width="0.6" stroke-linejoin="round"/>
+</svg>
