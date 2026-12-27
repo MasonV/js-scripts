@@ -26,8 +26,11 @@ const bundleLogic = between('  function computeBundleScores(scored, ownedSet)', 
 const histogramLogic = between('  function buildHistogramHTML(scored)', '\n  // ═══════════════════════════════════════\n  // SETTINGS HTML');
 const tierRowLogic = between('  const ROW_GAME', '\n  function findGameRows');
 const currencyDefs = between('  const CURRENCY_DEFS =', '\n  // ═══════════════════════════════════════\n  // OWNED DETECTION FROM DOM');
-const currencyLogic = between('  function formatTierPrice(tier, currencyPref)', '\n  function collectAvailableCurrencies');
+const currencyLogic = between('  function resolveTierPrice(tier, currencyPref)', '\n  function collectAvailableCurrencies');
 const statsDashboardLogic = between('  function buildStatsDashboardHTML(', '\n  function renderStatsDashboard(');
+const storageLogic = between('  let _storageAvailable = true;', '\n  // ═');
+const renderAppLogic = between('  function renderApp(scored, ownedSet, tiers, bundleScores, metadata)', '\n  // ═');
+const gameGridLogic = between('  function renderGameGrid(container, scored, ownedSet, tiers)', '\n  // ═');
 const pageVisibilityLogic = between('  function hideOriginalPage()', '\n  function setPage(mode)');
 const ownedKeysLogic = between('  const STORAGE_KEY_OWNED', '\n  const STORAGE_KEY_SETTINGS');
 const ownedPersistenceLogic = between('  function loadOwnedOverrides()', '\n  // ═══════════════════════════════════════\n  // DOM: TABLE DETECTION');
@@ -50,11 +53,11 @@ const sandbox = {
   safeStorageSet: (k, v) => localStore.set(k, String(v)),
 };
 vm.createContext(sandbox);
-vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, scanRowColumns, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
+vm.runInContext(`${ownedKeysLogic}\n${statsViewLogic}\n${pureLogic}\n${ownedPersistenceLogic}\n${classifyLogic}\n${scoringLogic}\n${bundleCostLogic}\n${bundleLogic}\n${histogramLogic}\n${tierRowLogic}\n${currencyDefs}\n${currencyLogic}\n${statsDashboardLogic}\n${pageVisibilityLogic}\nglobalThis.__scoring = { clamp01, confidenceFromReviews, wilsonLowerBound, parseReviewCellText, scanRowColumns, classifyItem, scoreGame, scoreColor, scoreBg, scoreTierLabel, ratingColor, formatBreakdown, formatTierPrice, formatTierPricePerGame, detectTiers, parseBundleCostFromText, detectBundleCost, computeBundleScores, buildStatsDashboardHTML, reRenderStats, hideOriginalPage, showOriginalPage, normalizeOwnedOverrides, resolveOwnedSet, toggleOwnedOverride, loadOwnedOverrides, saveOwnedOverrides, STORAGE_KEY_OWNED, STORAGE_KEY_OWNED_LEGACY };`, sandbox);
 const {
   clamp01, confidenceFromReviews: confidenceFromProductionReviews, wilsonLowerBound, parseReviewCellText: parseProductionReviewCellText, scanRowColumns, classifyItem: classifyProductionItem,
   scoreGame: scoreProductionGame, scoreColor, scoreBg, scoreTierLabel, ratingColor,
-  formatBreakdown, formatTierPrice, detectTiers, parseBundleCostFromText, detectBundleCost,
+  formatBreakdown, formatTierPrice, formatTierPricePerGame, detectTiers, parseBundleCostFromText, detectBundleCost,
   computeBundleScores: computeProductionBundleScores,
   buildStatsDashboardHTML: buildProductionStatsDashboardHTML,
   reRenderStats, hideOriginalPage, showOriginalPage,
@@ -456,6 +459,39 @@ describe('formatTierPrice', () => {
   });
 });
 
+describe('formatTierPricePerGame', () => {
+  it('divides the preferred currency price and uses that currency symbol', () => {
+    const tier = { price: 10, prices: { USD: 10, CAD: 13.5 } };
+    assert.equal(formatTierPricePerGame(tier, 2, 'USD'), '$5.00/game');
+    assert.equal(formatTierPricePerGame(tier, 2, 'CAD'), 'C$6.75/game');
+  });
+
+  it('never labels a non-USD price with $ when USD is absent', () => {
+    const tier = { price: 14.99, prices: { CAD: 14.99 } };
+    assert.equal(formatTierPricePerGame(tier, 1, 'CAD'), 'C$14.99/game');
+    assert.doesNotMatch(formatTierPricePerGame(tier, 1, 'CAD'), /^\$/);
+  });
+
+  it('falls back to USD or the first available currency like formatTierPrice', () => {
+    const withUsd = { price: 9.99, prices: { EUR: 8.99, USD: 9.99 } };
+    assert.equal(formatTierPricePerGame(withUsd, 3, 'AUD'), '$3.33/game');
+    assert.equal(formatTierPricePerGame(withUsd, 3, ''), '$3.33/game');
+
+    const euroFirst = { price: 8.5, prices: { EUR: 8.5, GBP: 7.25 } };
+    assert.equal(formatTierPricePerGame(euroFirst, 2, 'CAD'), '\u20AC4.25/game');
+
+    const scalar = { price: 4.99, prices: {} };
+    assert.equal(formatTierPricePerGame(scalar, 1, 'USD'), '$4.99/game');
+  });
+
+  it('returns an empty string for zero games or a missing price', () => {
+    const tier = { price: 10, prices: { USD: 10 } };
+    assert.equal(formatTierPricePerGame(tier, 0, 'USD'), '');
+    assert.equal(formatTierPricePerGame(tier, -1, 'USD'), '');
+    assert.equal(formatTierPricePerGame({ price: null, prices: {} }, 2, 'USD'), '');
+  });
+});
+
 describe('detectTiers currency parsing', () => {
   function tierTable(...tierTexts) {
     const rows = tierTexts.map(textContent => ({
@@ -814,6 +850,36 @@ describe('buildStatsDashboardHTML pctSaved and dealQuality rendering', () => {
     assert.match(html, /-50%/);
     assert.match(html, /width:0%;background:#3fb950/);
     assert.doesNotMatch(html, /width:-/);
+  });
+
+  it('renders scored games when _appRefs.ownedSet is null', () => {
+    const bundleScores = computeBundleScores(sampleScored, new Set(), DEFAULT_SETTINGS, null);
+    let html;
+    assert.doesNotThrow(() => {
+      html = buildStatsDashboardHTML(bundleScores, sampleScored, [], { ownedSet: null });
+    });
+    assert.match(html, /0 of 2 games owned/);
+  });
+
+  it('formats the tier strip price-per-game in the selected currency', () => {
+    const tr = { dataset: { bvgTier: 'Tier 1' } };
+    const scored = [
+      { title: 'Game A', itemType: 'game', score: 85, msrp: 20, ratingPct: 90, wishlistedDOM: false, tr },
+      { title: 'Game B', itemType: 'game', score: 75, msrp: 10, ratingPct: 80, wishlistedDOM: false, tr },
+    ];
+    const tiers = [
+      { name: 'Tier 1', label: 'Tier 1', price: 12, prices: { USD: 12, CAD: 18 }, games: [tr] },
+    ];
+    const bundleScores = computeBundleScores(scored, new Set(), DEFAULT_SETTINGS, 12);
+    sandbox._gridState.currency = 'CAD';
+    try {
+      const html = buildStatsDashboardHTML(bundleScores, scored, tiers, { bundleCost: 12 });
+      assert.match(html, /C\$18\.00/);
+      assert.match(html, /C\$9\.00\/game/);
+      assert.doesNotMatch(html, /\$6\.00\/game/);
+    } finally {
+      sandbox._gridState.currency = 'USD';
+    }
   });
 });
 
@@ -1188,5 +1254,165 @@ describe('ownership overrides persistence and currency stats refresh', () => {
 
     // Reset default currency for any subsequent checks
     sandbox._gridState.currency = 'USD';
+  });
+});
+
+function createGameGridHarness() {
+  const gridSandbox = {
+    _gridState: { sortKey: 'score', sortDir: 'desc', search: '', hideOwned: false, hideDLC: false, currency: 'USD' },
+    escHtml: s => String(s),
+    ratingColor: () => '#fff',
+    buildCardHTML: () => '<div class="bvg-card"></div>',
+    loadOwnedOverrides: () => ({}),
+    saveOwnedOverrides: () => {},
+    toggleOwnedOverride: overrides => overrides,
+    run: () => {},
+    document: { querySelector: () => null },
+  };
+  vm.createContext(gridSandbox);
+  vm.runInContext(
+    `${currencyDefs}\n${currencyLogic}\n${gameGridLogic}\nglobalThis.__grid = { renderGameGrid };`,
+    gridSandbox,
+  );
+  return { renderGameGrid: gridSandbox.__grid.renderGameGrid, sandbox: gridSandbox };
+}
+
+describe('renderGameGrid tier headers', () => {
+  it('counts scorable games separately from DLC rows and formats per-game price in the selected currency', () => {
+    const { renderGameGrid: renderGrid, sandbox: gridSandbox } = createGameGridHarness();
+    const trGameA = { dataset: { bvgTier: 'Tier 1' } };
+    const trGameB = { dataset: { bvgTier: 'Tier 1' } };
+    const trDlc = { dataset: { bvgTier: 'Tier 1' } };
+    const scored = [
+      { title: 'Game A', itemType: 'game', score: 80, msrp: 20, ratingPct: 85, tr: trGameA },
+      { title: 'Game B', itemType: 'game', score: 70, msrp: 10, ratingPct: 75, tr: trGameB },
+      { title: 'Game A DLC', itemType: 'dlc', score: 50, msrp: 5, ratingPct: 60, tr: trDlc },
+    ];
+    const tiers = [
+      { name: 'Tier 1', label: 'Tier 1', price: 12, prices: { USD: 12, CAD: 18 }, games: [trGameA, trGameB, trDlc] },
+    ];
+    gridSandbox._gridState.currency = 'CAD';
+    const container = { innerHTML: '', querySelectorAll: () => [] };
+
+    renderGrid(container, scored, new Set(), tiers);
+
+    assert.match(container.innerHTML, /<span class="bvg-ts-stat-val">2<\/span> games \+ 1 DLC/);
+    assert.match(container.innerHTML, /C\$9\.00\/game/);
+    assert.doesNotMatch(container.innerHTML, /\$6\.00\/game/);
+  });
+
+  it('omits the DLC suffix when every row in the tier is a game', () => {
+    const { renderGameGrid: renderGrid } = createGameGridHarness();
+    const tr = { dataset: { bvgTier: 'Tier 1' } };
+    const scored = [
+      { title: 'Game A', itemType: 'game', score: 80, msrp: 20, ratingPct: 85, tr },
+    ];
+    const tiers = [
+      { name: 'Tier 1', label: 'Tier 1', price: 10, prices: { USD: 10 }, games: [tr] },
+    ];
+    const container = { innerHTML: '', querySelectorAll: () => [] };
+
+    renderGrid(container, scored, new Set(), tiers);
+
+    assert.match(container.innerHTML, /<span class="bvg-ts-stat-val">1<\/span> game/);
+    assert.doesNotMatch(container.innerHTML, /DLC/);
+  });
+});
+
+function makeStorageTestApp() {
+  return {
+    id: 'bvg-app',
+    children: [],
+    set innerHTML(_) { this.children.length = 0; },
+    get innerHTML() { return ''; },
+    appendChild(node) { this.children.push(node); return node; },
+    prepend(node) { this.children.unshift(node); },
+    querySelector(selector) {
+      if (selector === '.bvg-storage-warning') {
+        return this.children.find(c => c.className === 'bvg-storage-warning') || null;
+      }
+      return null;
+    },
+  };
+}
+
+function createStorageHarness({ unavailableAtStart = false } = {}) {
+  const app = makeStorageTestApp();
+  const logs = [];
+  const store = new Map();
+  let failWrites = unavailableAtStart;
+
+  const storageSandbox = {
+    _appRefs: {},
+    document: {
+      getElementById: id => (id === 'bvg-app' ? app : null),
+      createElement: tag => ({ tagName: tag.toUpperCase(), id: '', className: '', style: {}, textContent: '' }),
+      body: { appendChild() {} },
+    },
+    localStorage: {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => {
+        if (failWrites) throw new Error('QuotaExceededError');
+        store.set(key, String(value));
+      },
+      removeItem: key => store.delete(key),
+    },
+    warn: (...args) => logs.push(args.join(' ')),
+    renderHeader: child => child.appendChild({}),
+    renderStatsDashboard: child => child.appendChild({}),
+    renderToolbar: child => child.appendChild({}),
+    renderContent: child => child.appendChild({}),
+  };
+  vm.createContext(storageSandbox);
+  vm.runInContext(
+    `${storageLogic}\n${renderAppLogic}\nglobalThis.__storage = { safeStorageSet, showStorageWarning, renderApp, isFailed: () => _storageFailed };`,
+    storageSandbox,
+  );
+
+  return {
+    ...storageSandbox.__storage,
+    app,
+    logs,
+    warnings: () => app.children.filter(c => c.className === 'bvg-storage-warning'),
+    setFailWrites: value => { failWrites = value; },
+  };
+}
+
+describe('storage warning persistence across re-renders', () => {
+  const metadata = { title: 'Bundle', subtitle: '', dates: '', wishlistInfo: '', buyLinks: [] };
+
+  it('keeps one banner after every renderApp when storage is unavailable at startup', () => {
+    const harness = createStorageHarness({ unavailableAtStart: true });
+    assert.equal(harness.isFailed(), true);
+
+    harness.renderApp([], new Set(), [], null, metadata);
+    assert.equal(harness.warnings().length, 1);
+    assert.match(harness.warnings()[0].textContent, /Storage unavailable/);
+
+    harness.renderApp([], new Set(), [], null, metadata);
+    assert.equal(harness.warnings().length, 1);
+
+    harness.showStorageWarning();
+    assert.equal(harness.warnings().length, 1);
+    assert.equal(harness.logs.filter(line => line.includes('localStorage unavailable')).length, 1);
+  });
+
+  it('shows the banner after a failed write and restores it without duplicates on re-render', () => {
+    const harness = createStorageHarness();
+    harness.renderApp([], new Set(), [], null, metadata);
+    assert.equal(harness.warnings().length, 0);
+    assert.equal(harness.isFailed(), false);
+
+    harness.setFailWrites(true);
+    harness.safeStorageSet('bvg_test', '1');
+    assert.equal(harness.isFailed(), true);
+    assert.equal(harness.warnings().length, 1);
+
+    harness.safeStorageSet('bvg_test_2', '2');
+    assert.equal(harness.logs.filter(line => line.includes('Failed to write')).length, 1);
+    assert.equal(harness.warnings().length, 1);
+
+    harness.renderApp([], new Set(), [], null, metadata);
+    assert.equal(harness.warnings().length, 1);
   });
 });

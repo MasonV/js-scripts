@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.10
+// @version      6.7.11
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -763,6 +763,7 @@
   // so users know settings won't persist.
   // ═══════════════════════════════════════
   let _storageAvailable = true;
+  let _storageFailed = false;
   (function probeStorage() {
     const testKey = '__bvg_storage_probe__';
     try {
@@ -770,32 +771,36 @@
       localStorage.removeItem(testKey);
     } catch (e) {
       _storageAvailable = false;
+      _storageFailed = true;
       warn('localStorage unavailable — settings will not persist.', e.message || e);
     }
   })();
 
-  // Wrapper for localStorage.setItem that warns once per session on failure
-  let _storageWarningShown = false;
+  // The one-time console warning is separate from the failure state: renderApp
+  // clears the app on every re-render and must restore the banner each time.
+  let _storageWarnLogged = false;
   function safeStorageSet(key, value) {
     if (!_storageAvailable) return;
     try {
       localStorage.setItem(key, value);
     } catch (e) {
-      if (!_storageWarningShown) {
-        _storageWarningShown = true;
+      _storageFailed = true;
+      if (!_storageWarnLogged) {
+        _storageWarnLogged = true;
         warn(`Failed to write "${key}" — quota exceeded or storage blocked.`, e.message || e);
-        showStorageWarning();
       }
+      showStorageWarning();
     }
   }
 
   function showStorageWarning() {
     const app = document.getElementById('bvg-app');
-    if (!app) return;
-    const warn = document.createElement('div');
-    warn.style.cssText = 'background:#2d1b1b;border:1px solid #8a1f1f;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:11px;color:#f0a0a0;';
-    warn.textContent = '⚠ Storage unavailable — your settings and owned-game overrides will not persist. Check browser privacy settings or quota.';
-    app.prepend(warn);
+    if (!app || app.querySelector('.bvg-storage-warning')) return;
+    const banner = document.createElement('div');
+    banner.className = 'bvg-storage-warning';
+    banner.style.cssText = 'background:#2d1b1b;border:1px solid #8a1f1f;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:11px;color:#f0a0a0;';
+    banner.textContent = '⚠ Storage unavailable — your settings and owned-game overrides will not persist. Check browser privacy settings or quota.';
+    app.prepend(banner);
   }
 
   // ═══════════════════════════════════════
@@ -1711,23 +1716,30 @@
     try { return localStorage.getItem(STORAGE_KEY_CURRENCY) || ''; } catch { return ''; }
   }
   function saveCurrencyPref(c) { safeStorageSet(STORAGE_KEY_CURRENCY, c); }
-  function formatTierPrice(tier, currencyPref) {
+  function resolveTierPrice(tier, currencyPref) {
     if (!tier.prices || !Object.keys(tier.prices).length) {
-      return tier.price != null ? `$${tier.price.toFixed(2)}` : null;
+      return tier.price != null ? { amount: tier.price, symbol: '$' } : null;
     }
     if (currencyPref && tier.prices[currencyPref] != null) {
       const def = CURRENCY_DEFS.find(c => c.code === currencyPref);
-      const sym = def ? def.symbol : currencyPref;
-      return `${sym}${tier.prices[currencyPref].toFixed(2)}`;
+      return { amount: tier.prices[currencyPref], symbol: def ? def.symbol : currencyPref };
     }
-    if (tier.prices.USD != null) return `$${tier.prices.USD.toFixed(2)}`;
+    if (tier.prices.USD != null) return { amount: tier.prices.USD, symbol: '$' };
     const first = Object.keys(tier.prices)[0];
     if (first) {
       const def = CURRENCY_DEFS.find(c => c.code === first);
-      const sym = def ? def.symbol : first;
-      return `${sym}${tier.prices[first].toFixed(2)}`;
+      return { amount: tier.prices[first], symbol: def ? def.symbol : first };
     }
-    return tier.price != null ? `$${tier.price.toFixed(2)}` : null;
+    return tier.price != null ? { amount: tier.price, symbol: '$' } : null;
+  }
+  function formatTierPrice(tier, currencyPref) {
+    const resolved = resolveTierPrice(tier, currencyPref);
+    return resolved ? `${resolved.symbol}${resolved.amount.toFixed(2)}` : null;
+  }
+  function formatTierPricePerGame(tier, gameCount, currencyPref) {
+    if (!(gameCount > 0)) return '';
+    const resolved = resolveTierPrice(tier, currencyPref);
+    return resolved ? `${resolved.symbol}${(resolved.amount / gameCount).toFixed(2)}/game` : '';
   }
   function collectAvailableCurrencies(tiers) {
     const seen = new Set();
@@ -1950,11 +1962,8 @@
     renderToolbar(app, tiers);
     renderContent(app, scored, ownedSet, tiers);
 
-    // Show storage warning if needed
-    if (!_storageAvailable && !_storageWarningShown) {
-      _storageWarningShown = true;
-      showStorageWarning();
-    }
+    // Re-render clears the app, so restore the banner whenever storage is failing.
+    if (_storageFailed) showStorageWarning();
   }
 
   // ═══════════════════════════════════════
@@ -1990,7 +1999,7 @@
     const normView = normalizeStatsViewState(viewState);
     const hiddenSet = new Set(normView.hiddenCards);
     const { bundleRating, depthRating, personalRating, topMain, dealQuality, unownedMsrpSum } = bundleScores;
-    const ownedSet = _appRefs.ownedSet;
+    const ownedSet = _appRefs.ownedSet || new Set();
     const games = scored.filter(g => g.itemType === 'game');
     const ownedCount = games.filter(g => ownedSet.has(g.title)).length;
     const gameCount = games.length;
@@ -2035,8 +2044,7 @@
         const tierMsrp = tierGames.reduce((s, g) => s + (g.msrp || 0), 0);
         const tierAvg = tierGames.length > 0 ? tierGames.reduce((s, g) => s + g.score, 0) / tierGames.length : 0;
         const fmtPrice = formatTierPrice(t, currPref);
-        const pricePerGame = t.price != null && tierGames.length > 0
-          ? `$${(t.price / tierGames.length).toFixed(2)}/game` : '';
+        const pricePerGame = formatTierPricePerGame(t, tierGames.length, currPref);
         const tierSaved = tierMsrp > 0 && t.price != null
           ? `${(((tierMsrp - t.price) / tierMsrp) * 100).toFixed(0)}% saved` : '';
         const avgColor = ratingColor(tierAvg);
@@ -2585,17 +2593,17 @@
 
         const tierGames = group.games;
         const tierGamesScorable = tierGames.filter(g => g.itemType === 'game');
+        const tierOtherCount = tierGames.length - tierGamesScorable.length;
         const tierAvg = tierGamesScorable.length > 0
           ? tierGamesScorable.reduce((s, g) => s + g.score, 0) / tierGamesScorable.length : 0;
         const tierMsrp = tierGamesScorable.reduce((s, g) => s + (g.msrp || 0), 0);
         const fmtPrice = formatTierPrice(t, st.currency);
-        const pricePerGame = t.price != null && tierGamesScorable.length > 0
-          ? `$${(t.price / tierGamesScorable.length).toFixed(2)}/game` : '';
+        const pricePerGame = formatTierPricePerGame(t, tierGamesScorable.length, st.currency);
         const avgColor = ratingColor(tierAvg);
 
         // Build stat chips for the section header
         const statChips = [];
-        statChips.push(`<span class="bvg-ts-stat-val">${tierGames.length}</span> game${tierGames.length !== 1 ? 's' : ''}`);
+        statChips.push(`<span class="bvg-ts-stat-val">${tierGamesScorable.length}</span> game${tierGamesScorable.length !== 1 ? 's' : ''}${tierOtherCount > 0 ? ` + ${tierOtherCount} DLC` : ''}`);
         statChips.push(`Avg <span class="bvg-ts-stat-val" style="color:${avgColor}">${tierAvg.toFixed(0)}</span>`);
         if (pricePerGame) statChips.push(`<span class="bvg-ts-stat-val">${pricePerGame}</span>`);
         statChips.push(`MSRP <span class="bvg-ts-stat-val">$${tierMsrp.toFixed(0)}</span>`);
