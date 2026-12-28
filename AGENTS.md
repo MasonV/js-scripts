@@ -94,7 +94,7 @@ The generated block owns `UPDATE_BANNER_ID`, `META_URL`, `DOWNLOAD_URL`, `checkF
 - `SCRIPT_VERSION` — read from `GM_info.script.version`, falling back to `'__DEV__'`
 - `LOG_PREFIX` — e.g. `'[Script Name]'`; the banner strips the brackets to name the script
 
-Everything else is handled for you: the update URLs are read from `GM_info.script.updateURL`/`downloadURL` (with literal fallbacks for Greasemonkey), versions are compared numerically so a local build ahead of `main` never nags, dev builds skip the check entirely, the banner de-duplicates itself, and it carries a `✕ Dismiss` control scoped to the session and the offered version.
+Everything else is handled for you: the update URLs are read from `GM_info.script.updateURL`/`downloadURL` (with literal fallbacks for Greasemonkey), versions are compared numerically so a local build ahead of `main` never nags, dev builds skip the check entirely, successful checks are cached for 6 hours, failed lookups (non-200, unparseable body, network error, or timeout) back off for 30 minutes while keeping any cached remote version so a known update banner survives, the banner de-duplicates itself, and it carries a `✕ Dismiss` control scoped to the session and the offered version.
 
 Call `checkForUpdate()` at the top of the initialization block. `node tools/check-metadata.mjs` fails the build if a script is missing the markers, never calls `checkForUpdate()`, or has let its block drift from the template.
 

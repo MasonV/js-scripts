@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Humble Steam Links
 // @namespace    humble-steam-links
-// @version      0.2.1
+// @version      0.2.2
 // @description  Adds a "Redeem on Steam" link beside each Humble Bundle Steam key that opens Steam's redeem page with the key already filled in
 // @match        https://www.humblebundle.com/downloads*
 // @match        https://www.humblebundle.com/home/keys*

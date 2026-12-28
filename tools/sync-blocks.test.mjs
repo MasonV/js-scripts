@@ -351,7 +351,19 @@ function makeUpdateCheckHarness({
     },
   }
 
-  const silentConsole = { log() {}, warn() {}, error() {} }
+  const logs = []
+  const warnings = []
+  const captureConsole = {
+    log(...args) {
+      logs.push(args.join(' '))
+    },
+    warn(...args) {
+      warnings.push(args.join(' '))
+    },
+    error(...args) {
+      warnings.push(args.join(' '))
+    },
+  }
 
   const exported = evalBlocks(
     ['update-check'],
@@ -361,7 +373,10 @@ function makeUpdateCheckHarness({
       'UPDATE_BANNER_ID',
       'UPDATE_CHECKED_AT_KEY',
       'UPDATE_REMOTE_VERSION_KEY',
+      'UPDATE_FAILED_KEY',
       'UPDATE_COOLDOWN_MS',
+      'UPDATE_FAILURE_COOLDOWN_MS',
+      'UPDATE_TIMEOUT_MS',
       'DOWNLOAD_URL',
     ],
     {
@@ -372,7 +387,7 @@ function makeUpdateCheckHarness({
       document: fakeDoc,
       window: fakeWindow,
       Date: fakeDate,
-      console: silentConsole,
+      console: captureConsole,
       GM_xmlhttpRequest(opts) {
         xhrCalls.push(opts)
       },
@@ -387,6 +402,11 @@ function makeUpdateCheckHarness({
     openedUrls,
     prepended,
     elementsById,
+    logs,
+    warnings,
+    now() {
+      return currentNow
+    },
     advanceTime(ms) {
       currentNow += ms
     },
@@ -472,6 +492,92 @@ test('checkForUpdate fails open cleanly when storage throws', () => {
   assert.equal(h.xhrCalls.length, 1)
   h.xhrCalls[0].onload({ status: 200, responseText: '// @version 1.1.0\n' })
   assert.equal(h.prepended.length, 1)
+})
+
+test('checkForUpdate records a failure cooldown on HTTP 429 and keeps the cached remote version', () => {
+  const h = makeUpdateCheckHarness({ scriptVersion: '1.0.0' })
+  h.checkForUpdate()
+  h.xhrCalls[0].onload({ status: 200, responseText: '// @version 1.2.0\n' })
+  assert.equal(h.prepended.length, 1)
+
+  h.prepended[0].remove()
+  h.advanceTime(h.UPDATE_COOLDOWN_MS + 1)
+  h.checkForUpdate()
+  assert.equal(h.xhrCalls.length, 2)
+  h.xhrCalls[1].onload({ status: 429, responseText: 'rate limited' })
+
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+  assert.equal(h.localMap.get('test_script_update_remote_version'), '1.2.0')
+  assert.equal(h.localMap.get(h.UPDATE_FAILED_KEY), '1')
+  assert.match(h.warnings.join('\n'), /429/)
+  // The known update banner still surfaces while backing off.
+  assert.equal(h.prepended.length, 1)
+})
+
+test('checkForUpdate throttles failures for the shorter cooldown and clears the flag on success', () => {
+  const h = makeUpdateCheckHarness({ scriptVersion: '1.0.0' })
+  assert.equal(h.UPDATE_FAILURE_COOLDOWN_MS < h.UPDATE_COOLDOWN_MS, true)
+  h.checkForUpdate()
+  h.xhrCalls[0].onload({ status: 200, responseText: '// @version 1.2.0\n' })
+  h.prepended[0].remove()
+
+  h.advanceTime(h.UPDATE_COOLDOWN_MS + 1)
+  h.checkForUpdate()
+  h.xhrCalls[1].onerror()
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+  assert.equal(h.localMap.get('test_script_update_remote_version'), '1.2.0')
+  assert.equal(h.localMap.get(h.UPDATE_FAILED_KEY), '1')
+  assert.match(h.warnings.join('\n'), /network error/)
+  assert.equal(h.prepended.length, 1)
+
+  // Inside the failure cooldown: no new request, banner still served from cache.
+  h.prepended[0].remove()
+  h.advanceTime(h.UPDATE_FAILURE_COOLDOWN_MS - 1)
+  h.checkForUpdate()
+  assert.equal(h.xhrCalls.length, 2)
+  assert.equal(h.prepended.length, 1)
+
+  // Past the failure cooldown: retry, and a clean response clears the flag.
+  h.advanceTime(2)
+  h.checkForUpdate()
+  assert.equal(h.xhrCalls.length, 3)
+  h.xhrCalls[2].onload({ status: 200, responseText: '// @version 1.2.0\n' })
+  assert.equal(h.localMap.has(h.UPDATE_FAILED_KEY), false)
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+})
+
+test('checkForUpdate records checkedAt when a 200 response has no parseable version', () => {
+  const h = makeUpdateCheckHarness({ scriptVersion: '1.0.0' })
+  h.checkForUpdate()
+  h.xhrCalls[0].onload({ status: 200, responseText: '// @version 1.2.0\n' })
+
+  h.advanceTime(h.UPDATE_COOLDOWN_MS + 1)
+  h.checkForUpdate()
+  h.xhrCalls[1].onload({ status: 200, responseText: '<html>not a userscript header</html>' })
+
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+  assert.equal(h.localMap.get('test_script_update_remote_version'), '1.2.0')
+  assert.equal(h.localMap.get(h.UPDATE_FAILED_KEY), '1')
+  assert.match(h.warnings.join('\n'), /@version/)
+
+  // A missing body must be treated as unparseable rather than throwing.
+  h.advanceTime(h.UPDATE_FAILURE_COOLDOWN_MS + 1)
+  h.checkForUpdate()
+  h.xhrCalls[2].onload({ status: 200 })
+
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+  assert.equal(h.localMap.get('test_script_update_remote_version'), '1.2.0')
+})
+
+test('checkForUpdate sets a request timeout and records checkedAt on timeout', () => {
+  const h = makeUpdateCheckHarness({ scriptVersion: '1.0.0' })
+  h.checkForUpdate()
+  assert.equal(h.xhrCalls[0].timeout, h.UPDATE_TIMEOUT_MS)
+  h.xhrCalls[0].ontimeout()
+
+  assert.equal(h.localMap.get('test_script_update_checked_at'), String(h.now()))
+  assert.equal(h.localMap.get(h.UPDATE_FAILED_KEY), '1')
+  assert.match(h.warnings.join('\n'), /timeout/i)
 })
 
 let injectedCss = ''
