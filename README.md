@@ -325,7 +325,7 @@ A userscript for [YouTube](https://www.youtube.com) and [YouTube Music](https://
 - Redirects to the equivalent YouTube Music URL (`music.youtube.com/watch?v=...`)
 - Runs on both `www.youtube.com` and `music.youtube.com` with shared channel preferences (`GM_getValue` / `GM_setValue`)
 - Handles both initial page loads and SPA client-side navigation / queue updates
-- Fallback fetch for cases where the player response is stale after navigation
+- Reads live player responses and `yt-page-data-updated` events on SPA navigation (no background page fetches)
 - Per-channel auto-redirect and exclude lists — stop auto-redirecting, exclude Music-category channels, or remove saved channel rules directly from YouTube Music or YouTube via **Manage channels**
 - **Watch on YouTube** button on YouTube Music `/watch` pages with a one-shot skip so YouTube won't bounce the video right back
 
