@@ -6,6 +6,7 @@
 - [ ] Unrevealed key card: capture its HTML. The reveal button's wording is a guess (`isRevealPrompt`: "Reveal", "Get key", "Claim")
 - [ ] Does revealing pop a confirmation dialog? The button waits 30s for the key either way
 - [ ] Check where the link sits visually (it goes on its own line under the card's header row)
+- [ ] Duplicate-name cards: capture two copies of the same game on one page and confirm Reveal + open Steam never opens the other card's key
 
 ## Older pages (`/downloads`, `/home/keys`)
 

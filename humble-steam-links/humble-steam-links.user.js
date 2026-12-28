@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Humble Steam Links
 // @namespace    humble-steam-links
-// @version      0.2.0
+// @version      0.2.1
 // @description  Adds a "Redeem on Steam" link beside each Humble Bundle Steam key that opens Steam's redeem page with the key already filled in
 // @match        https://www.humblebundle.com/downloads*
 // @match        https://www.humblebundle.com/home/keys*
@@ -661,6 +661,22 @@
         return /\bsteam\b/i.test(text) || /(?:^|[\s_-])steam(?:$|[\s_-])/i.test(classes)
     }
 
+    /**
+     * Pick the key for a card React detached during a reveal. `entries` lists
+     * the Steam cards still on the page as `{ name, key }` (key is null until
+     * revealed). Returns null when choosing would be a guess: several cards
+     * share the name, the card has no key yet, or its key was already visible
+     * before the click.
+     */
+    function pickRevealedKey(entries, name, keysBefore) {
+        if (!Array.isArray(entries) || typeof name !== 'string' || !Array.isArray(keysBefore)) return null
+        const matches = entries.filter(entry => entry && entry.name === name)
+        if (matches.length !== 1) return null
+        const key = matches[0].key
+        if (typeof key !== 'string' || !key) return null
+        return keysBefore.includes(key) ? null : key
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     //  CONTROLS
     // ═══════════════════════════════════════════════════════════════════
@@ -775,6 +791,10 @@
         return el?.textContent.trim() || document.querySelector('h1')?.textContent.trim() || 'this game'
     }
 
+    function libraryRowEntries() {
+        return libraryRows().map(({ row }) => ({ name: rowName(row), key: rowKey(row) }))
+    }
+
     function decorateLibraryRow({ row, icons }) {
         const labels = [...icons.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label'))
         if (!hasSteamLabel(labels)) return placeControl(row, 'not-steam', null)
@@ -785,19 +805,19 @@
 
         const prompt = rowButtons(row).find(b => isRevealPrompt(b.textContent))
         if (!prompt) return placeControl(row, 'no-prompt', null)
-        placeControl(row, 'hidden', () =>
-            makeRevealButton(
-                name,
-                () => prompt.click(),
-                // React may swap the row out when the key appears; look it up again.
-                () => (row.isConnected ? rowKey(row) : null) || libraryKeyFor(name),
-            ),
-        )
-    }
-
-    function libraryKeyFor(name) {
-        const match = libraryRows().find(({ row }) => rowName(row) === name)
-        return match ? rowKey(match.row) : null
+        let keysBefore = null
+        const clickReveal = () => {
+            // Snapshot first so a detached row can't resolve to a key that
+            // was already showing before this click.
+            keysBefore = libraryRowEntries()
+                .map(entry => entry.key)
+                .filter(Boolean)
+            prompt.click()
+        }
+        // React may swap the row out when the key appears; look it up again.
+        const readKey = () =>
+            row.isConnected ? rowKey(row) : pickRevealedKey(libraryRowEntries(), name, keysBefore)
+        placeControl(row, 'hidden', () => makeRevealButton(name, clickReveal, readKey))
     }
 
     // ═══════════════════════════════════════════════════════════════════
