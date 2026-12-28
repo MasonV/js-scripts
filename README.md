@@ -171,7 +171,7 @@ A userscript for [Barter.vg](https://barter.vg) bundle pages that replaces the b
 - Automatic owned-game detection (via Barter's library indicator) with manual toggle
 - DLC / soundtrack / artbook detection — excluded from bundle scores
 - Tiered bundle support with per-tier average and best scores
-- Named custom presets: save the current settings, load one, or delete it
+- Named custom presets: save the current settings, load one, or delete it (with a confirmation); Reset defaults also confirms before replacing your settings
 - Multi-currency tier price display and JSON export
 - Configurable weights, MSRP cap, confidence anchor, and Wilson-adjusted rating mode
 - One-click "Copy Summary" to clipboard

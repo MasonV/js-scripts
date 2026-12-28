@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.13
+// @version      6.7.14
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -504,6 +504,12 @@
     }
     .bvg-settings-btn:hover {
       color: #e6edf3; border-color: #58a6ff; background: #1a2332;
+    }
+    .bvg-settings-btn-danger {
+      color: #f85149; border-color: #da3633;
+    }
+    .bvg-settings-btn-danger:hover {
+      color: #fff; border-color: #da3633; background: #da3633;
     }
     .bvg-toolbar-spacer { flex: 1; }
 
@@ -1692,7 +1698,7 @@
       </div>
       <div style="margin-top:8px;display:flex;gap:8px;">
         <button class="bvg-settings-btn" id="bvg-settings-apply">Apply &amp; re-score</button>
-        <button class="bvg-settings-btn" id="bvg-settings-reset">Reset defaults</button>
+        <button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-settings-reset">Reset defaults</button>
       </div>
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid #21262d;">
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:#8b949e;font-weight:600;margin-bottom:6px;">Presets</div>
@@ -1702,7 +1708,7 @@
             ${Object.keys(loadPresets()).map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('')}
           </select>
           <button class="bvg-settings-btn" id="bvg-preset-load">Load</button>
-          <button class="bvg-settings-btn" id="bvg-preset-delete" style="color:#f85149;">Delete</button>
+          <button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-preset-delete">Delete</button>
           <input type="text" id="bvg-preset-name" placeholder="Preset name…" style="background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;padding:4px 8px;font-size:12px;width:140px;">
           <button class="bvg-settings-btn" id="bvg-preset-save">Save</button>
         </div>
@@ -2477,6 +2483,7 @@
         closeModal();
         run();
       } else if (id === 'bvg-settings-reset') {
+        if (!window.confirm('Reset all settings to defaults? This cannot be undone.')) return;
         SETTINGS = clone(DEFAULT_SETTINGS);
         saveSettings(SETTINGS);
         closeModal();
@@ -2504,6 +2511,7 @@
         const select = modal.querySelector('#bvg-preset-select');
         const name = select?.value;
         if (!name) return;
+        if (!window.confirm(`Delete the preset "${name}"? This cannot be undone.`)) return;
         deletePreset(name);
         const panel = modal.querySelector('#bvg-settings-panel');
         if (panel) panel.innerHTML = buildSettingsHTML();

@@ -1554,3 +1554,173 @@ describe('storage warning persistence across re-renders', () => {
     assert.equal(harness.warnings().length, 1);
   });
 });
+
+function createSettingsModalHarness({ confirmResult = true, presetName = '' } = {}) {
+  const settingsHtmlLogic = between('  function buildSettingsHTML()', '\n  function readSettingsFromPanel()');
+  const settingsModalLogic = between('  function openSettingsModal()', '\n  // \u2550');
+
+  const calls = { confirms: [], savedSettings: [], deletedPresets: [], runs: 0 };
+  let confirmAnswer = confirmResult;
+  let selectedPreset = presetName;
+  let panel;
+
+  function makeElement(tagName) {
+    const listeners = new Map();
+    return {
+      tagName: tagName.toUpperCase(),
+      id: '',
+      className: '',
+      innerHTML: '',
+      children: [],
+      parent: null,
+      appendChild(node) {
+        node.parent = this;
+        this.children.push(node);
+        return node;
+      },
+      remove() {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter(child => child !== this);
+        this.parent = null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event) {
+        for (const fn of listeners.get(type) || []) fn(event);
+      },
+      querySelector(selector) {
+        if (selector === '#bvg-preset-select') return { value: selectedPreset };
+        if (selector === '#bvg-settings-panel') return panel;
+        return null;
+      },
+    };
+  }
+
+  panel = makeElement('div');
+  const body = makeElement('body');
+  const sandbox = {
+    window: {
+      confirm(message) {
+        calls.confirms.push(message);
+        return confirmAnswer;
+      },
+    },
+    document: {
+      body,
+      createElement: makeElement,
+      querySelector(selector) {
+        if (selector !== '.bvg-modal-backdrop') return null;
+        return body.children.find(child => child.className === 'bvg-modal-backdrop') || null;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    SETTINGS: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+    DEFAULT_SETTINGS: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+    clone: value => JSON.parse(JSON.stringify(value)),
+    loadPresets: () => ({ Tuned: {}, Other: {} }),
+    saveSettings: settings => calls.savedSettings.push(JSON.parse(JSON.stringify(settings))),
+    deletePreset: name => calls.deletedPresets.push(name),
+    savePreset: () => {},
+    readSettingsFromPanel: () => {},
+    escHtml: value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    run: () => { calls.runs += 1; },
+    log: () => {},
+  };
+  sandbox.SETTINGS.weights.rating = 0.9;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${settingsHtmlLogic}\n${settingsModalLogic}\nglobalThis.__settingsModal = { buildSettingsHTML, openSettingsModal };`,
+    sandbox,
+  );
+
+  return {
+    sandbox,
+    calls,
+    body,
+    panel,
+    buildSettingsHTML: sandbox.__settingsModal.buildSettingsHTML,
+    setConfirmAnswer(value) { confirmAnswer = value; },
+    setSelectedPreset(name) { selectedPreset = name; },
+    clickAction(buttonId) {
+      sandbox.__settingsModal.openSettingsModal();
+      const backdrop = body.children.find(child => child.className === 'bvg-modal-backdrop');
+      assert.ok(backdrop, 'openSettingsModal should append a backdrop');
+      const modal = backdrop.children[0];
+      modal.dispatch('click', {
+        target: { closest: selector => (selector === 'button' ? { id: buttonId } : null) },
+      });
+      return { backdrop, modal };
+    },
+  };
+}
+
+describe('settings modal destructive actions', () => {
+  it('styles both Reset defaults and Delete as destructive in settings HTML', () => {
+    const harness = createSettingsModalHarness();
+    const html = harness.buildSettingsHTML();
+
+    assert.match(html, /<button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-settings-reset">Reset defaults<\/button>/);
+    assert.match(html, /<button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-preset-delete">Delete<\/button>/);
+  });
+
+  it('cancels Reset defaults when confirm is declined and keeps the modal open', () => {
+    const harness = createSettingsModalHarness();
+    const before = JSON.parse(JSON.stringify(harness.sandbox.SETTINGS));
+    harness.setConfirmAnswer(false);
+
+    const { backdrop } = harness.clickAction('bvg-settings-reset');
+
+    assert.equal(harness.calls.confirms.length, 1);
+    assert.match(harness.calls.confirms[0], /Reset all settings to defaults/);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.sandbox.SETTINGS)), before);
+    assert.equal(harness.calls.savedSettings.length, 0);
+    assert.equal(harness.calls.runs, 0);
+    assert.ok(harness.body.children.includes(backdrop), 'modal should stay open when reset is cancelled');
+  });
+
+  it('resets to defaults and re-scores after confirmation', () => {
+    const harness = createSettingsModalHarness();
+
+    const { backdrop } = harness.clickAction('bvg-settings-reset');
+
+    assert.equal(harness.calls.confirms.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.sandbox.SETTINGS)), DEFAULT_SETTINGS);
+    assert.deepEqual(harness.calls.savedSettings, [DEFAULT_SETTINGS]);
+    assert.equal(harness.calls.runs, 1);
+    assert.equal(harness.body.children.includes(backdrop), false, 'modal should close after reset');
+  });
+
+  it('names the selected preset in the delete prompt and keeps it when declined', () => {
+    const harness = createSettingsModalHarness({ presetName: 'Tuned' });
+    harness.setConfirmAnswer(false);
+
+    harness.clickAction('bvg-preset-delete');
+
+    assert.equal(harness.calls.confirms.length, 1);
+    assert.match(harness.calls.confirms[0], /Delete the preset "Tuned"/);
+    assert.deepEqual(harness.calls.deletedPresets, []);
+    assert.equal(harness.panel.innerHTML, '');
+  });
+
+  it('deletes the selected preset after confirmation and refreshes the settings panel', () => {
+    const harness = createSettingsModalHarness({ presetName: 'Tuned' });
+
+    harness.clickAction('bvg-preset-delete');
+
+    assert.equal(harness.calls.confirms.length, 1);
+    assert.deepEqual(harness.calls.deletedPresets, ['Tuned']);
+    assert.match(harness.panel.innerHTML, /id="bvg-preset-delete"/);
+  });
+
+  it('does not prompt when Delete is clicked with no preset selected', () => {
+    const harness = createSettingsModalHarness({ presetName: '' });
+
+    harness.clickAction('bvg-preset-delete');
+
+    assert.deepEqual(harness.calls.confirms, []);
+    assert.deepEqual(harness.calls.deletedPresets, []);
+  });
+});
