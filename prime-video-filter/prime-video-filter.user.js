@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prime Video Filter
 // @namespace    prime-video-filter
-// @version      0.2.8
+// @version      0.3.0
 // @description  Hide Prime Video titles you can't watch with Prime, titles you've already watched, and titles below an IMDb rating you choose
 // @match        https://www.primevideo.com/*
 // @match        https://www.amazon.com/gp/video/*
@@ -69,17 +69,11 @@
 	const RATING_MIN = 1
 	const RATING_MAX = 9.5
 
-	// Detail-page lookups for IMDb ratings: few at a time, spaced out, and
-	// remembered, so browsing a storefront doesn't hammer Amazon.
-	const RATING_FETCH_CONCURRENCY = 4
-	const RATING_FETCH_GAP_MS = 100
+	// Local IMDb rating cache: populated only from cards on screen and
+	// detail pages you visit directly (no background Amazon requests).
 	const RATING_TTL_MS = 14 * 24 * 60 * 60 * 1000
 	const NO_RATING_TTL_MS = 2 * 24 * 60 * 60 * 1000
 	const RATING_CACHE_MAX = 3000
-	const RATING_MAX_CONSECUTIVE_FAILURES = 3
-	const RATING_MAX_BACKOFF_MS = 10000
-	const RATING_MAX_PER_MINUTE = 60
-	const RATING_RATE_WINDOW_MS = 60 * 1000
 
 	// ═══════════════════════════════════════════════════════════════════
 	//  LOGGING
@@ -131,22 +125,6 @@
 		const badge = flat.match(/\bIMDb(?:\s+rating)?\s*:?\s*(\d{1,2}(?:\.\d)?)(?!\d)/i)
 		if (badge) return validRating(badge[1])
 
-		return null
-	}
-
-	// Detail pages are large; flattening the whole thing to text is slow.
-	// Look at a short window after each "IMDb" mention instead.
-	function findImdbRatingInHtml(html) {
-		const text = String(html || '')
-		const json = text.match(/"imdbRating"\s*:\s*"?(\d{1,2}(?:\.\d)?)/i)
-		if (json) return validRating(json[1])
-		const mention = /imdb/gi
-		let m
-		let tries = 0
-		while ((m = mention.exec(text)) && tries++ < 50) {
-			const rating = extractImdbRating(text.slice(m.index, m.index + 400))
-			if (rating != null) return rating
-		}
 		return null
 	}
 
@@ -249,117 +227,8 @@
 		return m ? m[1] : null
 	}
 
-	// A detail page is the only response that can say whether a title has an
-	// IMDb rating. Amazon answers background fetches with HTTP 200 robot
-	// checks and sign-in pages instead; caching those as unrated would hide
-	// every title and keep feeding the challenge. Returns 'captcha' for the
-	// robot check, 'signin' for the sign-in redirect, or 'detail' otherwise.
-	function classifyRatingPage(finalUrl, html) {
-		// Only the path is checked: a detail page's query string could
-		// legitimately mention a sign-in URL without being one.
-		const path = String(finalUrl || '').split(/[?#]/, 1)[0]
-		if (/\/errors\/validatecaptcha\b/i.test(path)) return 'captcha'
-		if (/\/ap\/signin\b/i.test(path)) return 'signin'
-
-		const text = String(html || '')
-		if (/\/errors\/validatecaptcha\b/i.test(text)) return 'captcha'
-		if (/api-services-support@amazon\.com/i.test(text)) return 'captcha'
-		if (/\bcaptchacharacters\b/i.test(text)) return 'captcha'
-		return 'detail'
-	}
-
 	function formatRating(n) {
 		return Number(n).toFixed(1)
-	}
-
-	function parseRetryAfterMs(headerValue, now = Date.now()) {
-		if (headerValue == null) return 0
-		const trimmed = String(headerValue).trim()
-		if (!trimmed) return 0
-		if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-			const seconds = Number(trimmed)
-			return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 0
-		}
-		const dateMs = Date.parse(trimmed)
-		if (!Number.isNaN(dateMs)) {
-			return Math.max(0, dateMs - now)
-		}
-		return 0
-	}
-
-	function computeRatingBackoffMs(
-		baseGapMs,
-		consecutiveFailures,
-		retryAfterMs = 0,
-		maxBackoffMs = 10000
-	) {
-		const base = Math.max(0, Number(baseGapMs) || 0)
-		const failures = Math.max(0, Math.floor(Number(consecutiveFailures) || 0))
-		const retry = Math.max(0, Number(retryAfterMs) || 0)
-		const cap = Math.max(base, Number(maxBackoffMs) || 10000)
-		const delay = failures === 0 ? base : Math.min(cap, base * 2 ** failures)
-		return Math.max(delay, retry)
-	}
-
-	function pruneRatingTimestamps(timestamps, now = Date.now(), windowMs = 60000) {
-		if (!Array.isArray(timestamps)) return []
-		const cutoff = now - windowMs
-		return timestamps
-			.filter((t) => typeof t === 'number' && Number.isFinite(t) && t > cutoff && t <= now)
-			.sort((a, b) => a - b)
-	}
-
-	function computeRatingRateWaitMs(
-		timestamps,
-		now = Date.now(),
-		maxPerMinute = 60,
-		windowMs = 60000
-	) {
-		const active = pruneRatingTimestamps(timestamps, now, windowMs)
-		if (active.length < maxPerMinute) return 0
-		const oldestInWindow = active[active.length - maxPerMinute]
-		return Math.max(0, oldestInWindow + windowMs - now)
-	}
-
-	function recordRatingFailure(
-		consecutiveFailures,
-		haltedReason,
-		error,
-		maxFailures = 3,
-		baseGapMs = 100,
-		maxBackoffMs = 10000
-	) {
-		if (haltedReason != null) {
-			return {
-				ignored: true,
-				consecutiveFailures,
-				haltedReason,
-				justHalted: false,
-				immediate: false,
-				delayMs: 0,
-			}
-		}
-		const nextFailures = Math.max(0, Math.floor(Number(consecutiveFailures) || 0)) + 1
-		const retryAfterMs =
-			error && typeof error.retryAfterMs === 'number' ? error.retryAfterMs : 0
-		// A bot challenge or sign-in page halts on the first hit: repeating
-		// the fetch only escalates the challenge.
-		const immediate = Boolean(error && error.haltImmediately)
-		const delayMs = immediate
-			? 0
-			: computeRatingBackoffMs(baseGapMs, nextFailures, retryAfterMs, maxBackoffMs)
-		const justHalted = immediate || nextFailures >= maxFailures
-		const nextHaltedReason = justHalted
-			? (error && error.message) || 'request failed'
-			: null
-		return {
-			ignored: false,
-			consecutiveFailures: nextFailures,
-			haltedReason: nextHaltedReason,
-			justHalted,
-			immediate,
-			delayMs,
-		}
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -475,21 +344,16 @@
 	//  IMDB RATINGS
 	// ═══════════════════════════════════════════════════════════════════
 
-	// Storefront cards rarely carry the rating; the title's detail page
-	// does. Look there only for cards near the screen, one title once.
+	// Storefront cards only rarely show an IMDb rating inline. Per Amazon's
+	// Conditions of Use (see prime-video-filter.terms.md), this script never
+	// fetches detail pages in the background; instead, it reads ratings from
+	// visible cards and passively caches ratings from detail pages you visit.
+
+	const DETAIL_RATING_SELECTOR =
+		'[data-automation-id="imdb-rating-badge"], [data-testid*="imdb" i], [aria-label*="IMDb" i]'
 
 	let ratingCache = null
-	const ratingQueue = []
-	const ratingInFlight = new Set()
-	const failedRatingKeys = new Set()
-	let ratingActive = 0
 	let ratingCacheDirty = false
-	let consecutiveRatingFailures = 0
-	let ratingHaltedReason = null
-	let ratingHaltImmediate = false
-	let ratingFetchTimestamps = []
-	let ratingBackoffUntil = 0
-	let ratingPumpTimer = null
 
 	function loadRatingCache() {
 		if (ratingCache) return ratingCache
@@ -522,181 +386,52 @@
 		}, 1000)
 	}
 
-	// { rating, settled, canLookup } — settled means we confirmed the
-	// rating (or its absence) from the card or a fresh cache entry. Failed,
-	// halted and keyless lookups are unsettled and must not be reported as
-	// confirmed unrated; canLookup says whether a fetch could still help.
+	function readDetailPageRatingFromDom() {
+		for (const el of document.querySelectorAll(DETAIL_RATING_SELECTOR)) {
+			if (isOwnUi(el)) continue
+			const rating =
+				extractImdbRating(el.getAttribute('aria-label')) ??
+				extractImdbRating(el.textContent)
+			if (rating != null) return rating
+		}
+		const main = document.querySelector('main')
+		if (main && !isOwnUi(main)) {
+			const rating = extractImdbRating(main.textContent)
+			if (rating != null) return rating
+		}
+		return null
+	}
+
+	// Passively caches the IMDb rating when the user opens a title's detail
+	// page themselves — zero background fetches.
+	function captureCurrentDetailRating() {
+		const key = detailKey(location.href)
+		if (!key) return
+		const rating = readDetailPageRatingFromDom()
+		if (rating == null) return
+		const cache = loadRatingCache()
+		const existing = cache[key]
+		const now = Date.now()
+		if (existing && existing.r === rating && isRatingFresh(existing, now)) return
+		cache[key] = { r: rating, t: now }
+		saveRatingCacheSoon()
+		console.log(`[PVF] ${key}: cached IMDb ${formatRating(rating)} from detail page`)
+	}
+
+	// { rating, settled } — settled means we confirmed the rating (or its
+	// absence) from the card or a fresh cache entry. Cards without a visible
+	// or cached rating stay unsettled and are never hidden as unrated.
 	function readRating(card) {
 		const onCard = extractImdbRating(cardLabels(card)) ?? extractImdbRating(card.textContent)
 		if (onCard != null) return { rating: onCard, settled: true }
 
 		const href = readCardHref(card)
 		const key = detailKey(href)
-		if (!key) return { rating: null, settled: false, canLookup: false }
+		if (!key) return { rating: null, settled: false }
 
 		const entry = loadRatingCache()[key]
 		if (isRatingFresh(entry, Date.now())) return { rating: entry.r, settled: true }
-		if (failedRatingKeys.has(key) || ratingHaltedReason != null) {
-			return { rating: null, settled: false, canLookup: false }
-		}
-		return { rating: null, settled: false, canLookup: true, key, href }
-	}
-
-	function queueRatingLookup(key, href) {
-		if (ratingHaltedReason != null || failedRatingKeys.has(key)) return
-		if (ratingInFlight.has(key) || ratingQueue.some((job) => job.key === key)) return
-		ratingQueue.push({ key, href })
-		pumpRatingQueue()
-	}
-
-	function scheduleRatingPump(delayMs) {
-		if (ratingPumpTimer || ratingHaltedReason != null || !ratingQueue.length) return
-		ratingPumpTimer = setTimeout(() => {
-			ratingPumpTimer = null
-			pumpRatingQueue()
-		}, delayMs)
-	}
-
-	function pumpRatingQueue() {
-		if (ratingHaltedReason != null) {
-			ratingQueue.length = 0
-			return
-		}
-		while (ratingActive < RATING_FETCH_CONCURRENCY && ratingQueue.length) {
-			const now = Date.now()
-			ratingFetchTimestamps = pruneRatingTimestamps(
-				ratingFetchTimestamps,
-				now,
-				RATING_RATE_WINDOW_MS
-			)
-			const rateWaitMs = computeRatingRateWaitMs(
-				ratingFetchTimestamps,
-				now,
-				RATING_MAX_PER_MINUTE,
-				RATING_RATE_WINDOW_MS
-			)
-			const backoffWaitMs = Math.max(0, ratingBackoffUntil - now)
-			const waitMs = Math.max(rateWaitMs, backoffWaitMs)
-			if (waitMs > 0) {
-				scheduleRatingPump(waitMs)
-				return
-			}
-
-			// Newest first: the cards you just scrolled to matter more than
-			// the ones you scrolled past.
-			const job = ratingQueue.pop()
-			if (failedRatingKeys.has(job.key)) continue
-			ratingActive++
-			ratingInFlight.add(job.key)
-			ratingFetchTimestamps.push(now)
-			lookupRating(job)
-				.then(() => {
-					consecutiveRatingFailures = 0
-				})
-				.catch((e) => {
-					failedRatingKeys.add(job.key)
-					const outcome = recordRatingFailure(
-						consecutiveRatingFailures,
-						ratingHaltedReason,
-						e,
-						RATING_MAX_CONSECUTIVE_FAILURES,
-						RATING_FETCH_GAP_MS,
-						RATING_MAX_BACKOFF_MS
-					)
-					if (outcome.ignored) {
-						scheduleApply()
-						return
-					}
-					consecutiveRatingFailures = outcome.consecutiveFailures
-					ratingBackoffUntil = Math.max(ratingBackoffUntil, Date.now() + outcome.delayMs)
-					warn(
-						`Rating lookup failed for ${job.key} (${consecutiveRatingFailures}/${RATING_MAX_CONSECUTIVE_FAILURES}):`,
-						e
-					)
-					if (outcome.justHalted) {
-						ratingHaltedReason = outcome.haltedReason
-						ratingHaltImmediate = outcome.immediate
-						ratingQueue.length = 0
-						if (ratingPumpTimer) {
-							clearTimeout(ratingPumpTimer)
-							ratingPumpTimer = null
-						}
-						console.error(
-							outcome.immediate
-								? `${LOG_PREFIX} Halting rating lookups immediately: ${ratingHaltedReason}`
-								: `${LOG_PREFIX} Halting rating lookups after ${consecutiveRatingFailures} consecutive failures: ${ratingHaltedReason}`
-						)
-					}
-					scheduleApply()
-				})
-				.finally(() => {
-					ratingInFlight.delete(job.key)
-					setTimeout(() => {
-						ratingActive--
-						pumpRatingQueue()
-					}, RATING_FETCH_GAP_MS)
-				})
-		}
-	}
-
-	async function lookupRating({ key, href }) {
-		const res = await fetch(href, { credentials: 'include' })
-		if (!res.ok) {
-			const err = new Error(`HTTP ${res.status}`)
-			const rawRetryAfter =
-				res.headers && typeof res.headers.get === 'function'
-					? res.headers.get('Retry-After')
-					: null
-			err.retryAfterMs = parseRetryAfterMs(rawRetryAfter)
-			throw err
-		}
-		// Searched as text, not parsed: building a DOM for a whole detail page
-		// blocked the main thread for every title looked up.
-		const html = await res.text()
-		const page = classifyRatingPage(res.url, html)
-		if (page !== 'detail') {
-			// HTTP 200 interstitials carry no rating: never cache them as
-			// unrated, and halt the queue instead of retrying into the block.
-			const err = new Error(
-				page === 'signin'
-					? 'Amazon sign-in page'
-					: 'Amazon robot check (CAPTCHA) page'
-			)
-			err.haltImmediately = true
-			throw err
-		}
-		const rating = findImdbRatingInHtml(html)
-
-		loadRatingCache()[key] = { r: rating, t: Date.now() }
-		saveRatingCacheSoon()
-		console.log(`[PVF] ${key}: IMDb ${rating == null ? 'none' : formatRating(rating)}`)
-		scheduleApply()
-	}
-
-	// Cards near the viewport get their rating looked up; the rest wait
-	// until they scroll into view.
-	const nearScreen = new WeakSet()
-	let ratingObserver = null
-
-	function watchForRating(card) {
-		if (!ratingObserver) {
-			ratingObserver = new IntersectionObserver(
-				(entries) => {
-					let changed = false
-					for (const entry of entries) {
-						if (!entry.isIntersecting) continue
-						nearScreen.add(entry.target)
-						ratingObserver.unobserve(entry.target)
-						changed = true
-					}
-					if (changed) scheduleApply()
-				},
-				// Wide sideways margin: rows scroll horizontally, so the next
-				// few cards along are looked up before you reach them.
-				{ rootMargin: '800px 2000px' }
-			)
-		}
-		ratingObserver.observe(card)
+		return { rating: null, settled: false }
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -717,6 +452,7 @@
 
 	function apply() {
 		const started = performance.now()
+		captureCurrentDetailRating()
 		document.documentElement.classList.toggle(
 			HIDE_PAID_CLASS,
 			settings.enabled && settings.hideNotIncluded
@@ -730,7 +466,7 @@
 			watched: 0,
 			'low-rated': 0,
 			unrated: 0,
-			ratingPending: 0,
+			ratingUnknown: 0,
 			entitlementUnknown: 0,
 		}
 		const needRatings = settings.enabled && settings.hideLowRated
@@ -759,18 +495,14 @@
 			}
 			if (settings.hideWatched) facts.progress = readProgress(card)
 
-			// A card already on its way out for another reason doesn't need a
-			// detail-page fetch to confirm it.
+			// A card already on its way out for another reason doesn't need
+			// a rating check.
 			let reason = hideReason(facts, { ...settings, hideLowRated: false })
 			if (!reason && needRatings) {
 				const r = readRating(card)
 				facts.rating = r.rating
 				facts.ratingSettled = r.settled
-				if (!r.settled && r.canLookup) {
-					counts.ratingPending++
-					if (nearScreen.has(card)) queueRatingLookup(r.key, r.href)
-					else watchForRating(card)
-				}
+				if (!r.settled) counts.ratingUnknown++
 				reason = hideReason(facts, settings)
 			}
 
@@ -835,7 +567,13 @@
 	function mayAffectCards(node) {
 		if (node.nodeType !== 1) return false
 		if (node.matches(CARD_SELECTOR) || node.closest(CARD_SELECTOR)) return true
-		return !!node.querySelector(CARD_SELECTOR)
+		if (node.querySelector(CARD_SELECTOR)) return true
+		if (detailKey(location.href)) {
+			if (node.matches(DETAIL_RATING_SELECTOR) || node.querySelector(DETAIL_RATING_SELECTOR)) {
+				return true
+			}
+		}
+		return false
 	}
 
 	function startWatching() {
@@ -964,6 +702,7 @@
 						<span class="pvf-label">Hide low-rated titles</span>
 						<button type="button" class="pvf-switch" id="pvf-rated"></button>
 					</div>
+					<p class="pvf-note">Uses ratings shown on cards and from detail pages you visit.</p>
 					<div class="pvf-sub" data-for="rated">
 						<label class="pvf-label" for="pvf-min-rating">Lowest IMDb rating to keep</label>
 						<input type="range" id="pvf-min-rating"
@@ -1083,11 +822,8 @@
 		let text = `Hiding ${c.hidden} of ${c.total} titles`
 		if (parts.length) text += ` — ${parts.join(', ')}`
 		text += '.'
-		if (c.ratingPending) text += ` Looking up ${c.ratingPending} IMDb ratings as you scroll.`
-		if (settings.hideLowRated && ratingHaltedReason) {
-			text += ratingHaltImmediate
-				? ` Rating lookups halted: ${ratingHaltedReason} returned instead of the title page.`
-				: ` Rating lookups halted after ${RATING_MAX_CONSECUTIVE_FAILURES} consecutive errors (${ratingHaltedReason}).`
+		if (settings.hideLowRated && c.ratingUnknown) {
+			text += ` ${c.ratingUnknown} had no visible or cached IMDb rating, so they stay.`
 		}
 		if (settings.hideNotIncluded && c.entitlementUnknown) {
 			text += ` ${c.entitlementUnknown} couldn’t be checked for Prime, so they stay.`
@@ -1134,7 +870,6 @@
 
 		const summaryEl = panelEl.querySelector('#pvf-summary')
 		setText(summaryEl, summaryText())
-		summaryEl?.classList.toggle('pvf-summary-error', Boolean(settings.hideLowRated && ratingHaltedReason))
 
 		panelEl.querySelector('[data-for="watched"]').classList.toggle('pvf-inert', !settings.hideWatched)
 		panelEl.querySelector('[data-for="rated"]').classList.toggle('pvf-inert', !settings.hideLowRated)
@@ -1576,10 +1311,6 @@
 			border-radius: 6px;
 			background: #13202b;
 			color: #a9dff2;
-		}
-		#${PANEL_ID} .pvf-summary.pvf-summary-error {
-			background: #3b1215;
-			color: #fca5a5;
 		}
 
 		#${PANEL_ID}.pvf-disabled .pvf-group,
