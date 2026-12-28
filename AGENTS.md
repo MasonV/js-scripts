@@ -132,7 +132,7 @@ Adding a block: write `tools/blocks/<name>.template.js` (tab-indented; the tool 
 
 The scripts are heavily DOM-dependent (operating on third-party page structure), so most of the code isn't unit-testable. **Pure functions** (math, scoring, data transformation) are the exception — keep them extractable and cover them.
 
-Tests use the built-in Node runner, no dependencies:
+Tests use the built-in Node runner, no dependencies. Run the whole suite from the repo root with `npm test` (it runs `node --test`, which discovers every test file including `tools/`). CI runs the same command on pull requests and pushes to `main` via `.github/workflows/ci.yml`. To run one file at a time:
 
 ```sh
 node --test auto-focus-search/logic.test.js

@@ -440,6 +440,28 @@ A userscript for [lichess.org](https://lichess.org) that stripped the homepage d
 
 A userscript for [llm-stats.com](https://llm-stats.com) leaderboard pages that auto-paginated through all models and displayed them in a single table. **No longer maintained.**
 
+<a id="testing"></a>
+
+---
+
+<h2 align="center">━━━━━━━━━━━━━━━━━━━━━━━  Testing  ━━━━━━━━━━━━━━━━━━━━━━━</h2>
+
+---
+
+Run the full Node test suite from the repository root:
+
+```sh
+npm test
+```
+
+There is nothing to install. `npm test` runs `node --test`, which discovers every `*.test.js` and `*.test.mjs` file in the repo, including the `tools/` tests. GitHub Actions runs the same command on every pull request and on pushes to `main` (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+Before publishing a userscript change, validate the metadata with:
+
+```sh
+node tools/check-metadata.mjs
+```
+
 <a id="update-workflow"></a>
 
 ---
