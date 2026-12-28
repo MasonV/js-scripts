@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.5.0
+// @version      1.5.1
 // @description  Automatically redirects YouTube music videos to YouTube Music, with channel redirect management on both YouTube and YouTube Music
 // @match        *://www.youtube.com/*
 // @match        *://music.youtube.com/*

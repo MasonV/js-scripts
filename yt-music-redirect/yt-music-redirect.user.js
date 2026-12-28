@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.5.0
+// @version      1.5.1
 // @description  Automatically redirects YouTube music videos to YouTube Music, with channel redirect management on both YouTube and YouTube Music
 // @match        *://www.youtube.com/*
 // @match        *://music.youtube.com/*
@@ -403,10 +403,16 @@
 
 	function consumeSkipOnce(videoId) {
 		if (!videoId) return false
-		const entry = readStoredValue(SKIP_ONCE_KEY, null)
-		if (!isSkipOnceValid(entry, videoId)) return false
-		writeStoredValue(SKIP_ONCE_KEY, null)
-		return true
+		const decision = decideSkipOnce({
+			videoId,
+			skipEntry: readStoredValue(SKIP_ONCE_KEY, null),
+			skippedVideoId,
+		})
+		skippedVideoId = decision.skippedVideoId
+		if (decision.consumeToken) {
+			writeStoredValue(SKIP_ONCE_KEY, null)
+		}
+		return decision.skip
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -446,6 +452,34 @@
 			typeof skipEntry.expiresAt === 'number' &&
 			skipEntry.expiresAt > now
 		)
+	}
+
+	/**
+	 * Decides whether a video skips auto-redirect once, and whether the stored
+	 * token must be consumed. The token is single-use, but the same video can
+	 * be evaluated twice on YouTube: document-idle handleWatch() consumes the
+	 * token, then yt-navigate-finish re-runs the check for the same URL. Once a
+	 * token is consumed, the remembered video stays skipped while the URL
+	 * stays on it; any other video clears the memory.
+	 * @returns {{skip: boolean, consumeToken: boolean, skippedVideoId: string|null}}
+	 */
+	function decideSkipOnce({ videoId, skipEntry, skippedVideoId, now = Date.now() }) {
+		if (!videoId) return { skip: false, consumeToken: false, skippedVideoId: null }
+		if (isSkipOnceValid(skipEntry, videoId, now)) {
+			return { skip: true, consumeToken: true, skippedVideoId: videoId }
+		}
+		if (skippedVideoId === videoId) {
+			return { skip: true, consumeToken: false, skippedVideoId: videoId }
+		}
+		return { skip: false, consumeToken: false, skippedVideoId: null }
+	}
+
+	/**
+	 * Keeps the remembered skip-once video ID only while the URL stays on it.
+	 * Called on navigation; moving to a different video or off /watch clears it.
+	 */
+	function retainSkippedVideoId(skippedVideoId, videoId) {
+		return videoId && skippedVideoId === videoId ? skippedVideoId : null
 	}
 
 	/**
@@ -610,6 +644,9 @@
 	const checked = new Set()
 	let pollTimer = null
 	let activePollVideoId = null
+	// Remembers the video that consumed the one-use skip token so re-evaluating
+	// the same video (e.g. yt-navigate-finish) skips instead of bouncing back.
+	let skippedVideoId = null
 
 	function cancelPoll() {
 		if (pollTimer) {
@@ -1572,6 +1609,9 @@
 			cancelPoll()
 			// Clear cache so returning to the same video recreates the dropdown
 			checked.clear()
+			// The skip-once exemption belongs only to the video the URL stays on.
+			const videoId = window.location.pathname === '/watch' ? getVideoId() : null
+			skippedVideoId = retainSkippedVideoId(skippedVideoId, videoId)
 			if (window.location.pathname === '/watch') {
 				handleWatch()
 			}
