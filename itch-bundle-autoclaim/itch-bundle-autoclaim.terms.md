@@ -29,9 +29,11 @@ The Privacy Policy and "other legal notices" (§18) were not reviewed.
 
 Scripted claiming of the user's own bundle entitlements is not prohibited by the
 text as read. The script POSTs the same form as the Claim button, one request
-per game, 400 ms apart (`CLAIM_DELAY_MS`), then pauses 1500 ms before paging
-(`NAV_DELAY_MS`). That is human-scale, low volume, and acts only on the user's
-own account.
+per game, 400 ms apart (`CLAIM_DELAY_MS`). It pauses 1500 ms before every page
+load (`NAV_DELAY_MS`), including pages whose games are already all claimed, and
+stops at a 200-page guard (`MAX_PAGES`) so an out-of-range page that repeats the
+last page cannot loop. That is human-scale, low volume, and acts only on the
+user's own account.
 
 Residual risk is the discretionary-termination wording in §3, which is why the
 script should stop on errors instead of continuing to send requests (see task

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Itch Bundle Autoclaim
 // @namespace    itch-bundle-autoclaim
-// @version      1.3.2
+// @version      1.3.3
 // @description  Claims all unclaimed games on an itch.io bundle download page, with automatic pagination
 // @match        https://itch.io/bundle/download/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -36,6 +36,8 @@
     const MAX_CONSECUTIVE_FAILURES = 3
     const MAX_CLAIMS_PER_MINUTE = 60
     const RATE_WINDOW_MS = 60 * 1000
+    const MAX_PAGES = 200          // safety cap so a repeated last page cannot loop forever
+    const GAME_ROW_CONTAINER_SELECTOR = '.game_row'
     const GAME_ROW_SELECTOR = '.game_row form.form:not([data-ica-claimed="1"])'
 
     // ═══════════════════════════════════════════════════════════════════
@@ -173,6 +175,31 @@
             pagesVisited: 0,
             consecutiveFailures: 0,
             claimTimestamps: pruneClaimTimestamps(existingState?.claimTimestamps, now, windowMs),
+        }
+    }
+
+    function decidePageAction({
+        gameRowCount,
+        claimableCount,
+        page,
+        maxPages = MAX_PAGES,
+    } = {}) {
+        const rows = Math.max(0, Math.floor(Number(gameRowCount) || 0))
+        const claimable = Math.max(0, Math.floor(Number(claimableCount) || 0))
+        const currentPage = Math.max(1, Math.floor(Number(page) || 1))
+        const limit = Math.max(1, Math.floor(Number(maxPages) || MAX_PAGES))
+
+        if (rows === 0) return { action: 'stop', reason: 'end-of-bundle' }
+        if (currentPage > limit) return { action: 'stop', reason: 'max-pages' }
+        if (claimable === 0) {
+            return currentPage >= limit
+                ? { action: 'stop', reason: 'max-pages' }
+                : { action: 'advance', reason: 'no-claimable-games' }
+        }
+        return {
+            action: 'claim',
+            reason: 'claimable-games',
+            advanceAfter: currentPage < limit,
         }
     }
 
@@ -739,10 +766,22 @@
         return isNaN(p) || p < 1 ? 1 : p
     }
 
-    function getNextPageUrl() {
+    function getPageUrl(page) {
         const url = new URL(window.location.href)
-        url.searchParams.set('page', getCurrentPage() + 1)
+        if (page <= 1) {
+            url.searchParams.delete('page')
+        } else {
+            url.searchParams.set('page', String(page))
+        }
         return url.toString()
+    }
+
+    function getNextPageUrl() {
+        return getPageUrl(getCurrentPage() + 1)
+    }
+
+    function getGameRows() {
+        return Array.from(document.querySelectorAll(GAME_ROW_CONTAINER_SELECTOR))
     }
 
     function getClaimableForms() {
@@ -903,23 +942,53 @@
         }
     }
 
+    function finishRun(state, statusText, tone) {
+        clearState()
+        isMultiPageRun = false
+        updateStatus(statusText, tone)
+        updateCounter(state.totalClaimed)
+        setButtonsEnabled(true)
+    }
+
     async function runCurrentPage(state) {
         state.pagesVisited++
+        const page = getCurrentPage()
+        const rows = getGameRows()
         const forms = getClaimableForms()
+        const decision = decidePageAction({
+            gameRowCount: rows.length,
+            claimableCount: forms.length,
+            page,
+        })
 
-        if (forms.length === 0) {
-            // No claimable games — either past the last page or nothing left to claim
-            clearState()
-            isMultiPageRun = false
-            const pages = state.pagesVisited - 1
-            log(`Finished. Total: ${state.totalClaimed} claimed across ${pages} page(s)`)
-            updateStatus('All done!')
-            updateCounter(state.totalClaimed)
-            setButtonsEnabled(true)
+        if (decision.action === 'stop') {
+            if (decision.reason === 'max-pages') {
+                warn(`Stopping at page ${page}: reached max-page guard (${MAX_PAGES}).`)
+                log(`Stopped. Total: ${state.totalClaimed} claimed across ${state.pagesVisited} page(s)`)
+                finishRun(state, `Stopped at page ${page} (max-page guard)`, 'error')
+            } else {
+                const pages = Math.max(0, state.pagesVisited - 1)
+                log(`Finished. Total: ${state.totalClaimed} claimed across ${pages} page(s)`)
+                finishRun(state, 'All done!')
+            }
             return
         }
 
-        log(`Page ${getCurrentPage()}: ${forms.length} claimable game(s)`)
+        if (decision.action === 'advance') {
+            log(`Page ${page}: ${rows.length} game row(s), none claimable — moving to next page`)
+            saveState(state)
+            updateStatus(`Page ${page} has no unclaimed games — moving to next page...`)
+            await sleep(NAV_DELAY_MS)
+            if (runAborted) {
+                clearState()
+                isMultiPageRun = false
+                return
+            }
+            window.location.replace(getNextPageUrl())
+            return
+        }
+
+        log(`Page ${page}: ${forms.length} claimable game(s)`)
         saveState(state)
 
         const { claimedThisPage, halted, aborted, errorReason } = await claimAllOnPage(
@@ -947,9 +1016,16 @@
         }
 
         saveState(state)
-        log(`Page ${getCurrentPage()}: claimed ${claimedThisPage}, total so far ${state.totalClaimed}`)
+        log(`Page ${page}: claimed ${claimedThisPage}, total so far ${state.totalClaimed}`)
 
-        updateStatus(`Page ${getCurrentPage()} done — moving to next page...`)
+        if (!decision.advanceAfter) {
+            warn(`Stopping at page ${page}: reached max-page guard (${MAX_PAGES}).`)
+            log(`Stopped. Total: ${state.totalClaimed} claimed across ${state.pagesVisited} page(s)`)
+            finishRun(state, `Stopped at page ${page} (max-page guard)`, 'error')
+            return
+        }
+
+        updateStatus(`Page ${page} done — moving to next page...`)
         await sleep(NAV_DELAY_MS)
         if (runAborted) {
             clearState()
@@ -971,6 +1047,13 @@
         }
         saveState(state)
         setButtonsEnabled(false)
+        const page = getCurrentPage()
+        if (page > 1) {
+            log(`Starting Claim All Pages from page 1 (currently on page ${page})`)
+            updateStatus('Starting from page 1...')
+            window.location.replace(getPageUrl(1))
+            return
+        }
         await runCurrentPage(state)
     }
 

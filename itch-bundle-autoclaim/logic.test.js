@@ -25,6 +25,7 @@ function loadPureLogic() {
         const MAX_CONSECUTIVE_FAILURES = 3;
         const MAX_CLAIMS_PER_MINUTE = 60;
         const RATE_WINDOW_MS = 60 * 1000;
+        const MAX_PAGES = 200;
         ${slice}
         return {
             parseRetryAfterMs,
@@ -36,6 +37,7 @@ function loadPureLogic() {
             recordClaimOutcome,
             shouldWaitAfterAttempt,
             buildClearedState,
+            decidePageAction,
         };
     `)
     return factory()
@@ -51,6 +53,7 @@ const {
     recordClaimOutcome,
     shouldWaitAfterAttempt,
     buildClearedState,
+    decidePageAction,
 } = loadPureLogic()
 
 describe('parseRetryAfterMs', () => {
@@ -238,6 +241,64 @@ describe('recordClaimOutcome & shouldWaitAfterAttempt', () => {
         // Last form with failure MUST await backoff / Retry-After before navigating
         assert.equal(shouldWaitAfterAttempt(2, 3, 1), true)
         assert.equal(shouldWaitAfterAttempt(0, 1, 2), true)
+    })
+})
+
+describe('decidePageAction', () => {
+    test('stops only when the page has no game rows (past the last page)', () => {
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 0, claimableCount: 0, page: 4 }),
+            { action: 'stop', reason: 'end-of-bundle' },
+        )
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 0, claimableCount: 2, page: 4 }),
+            { action: 'stop', reason: 'end-of-bundle' },
+        )
+    })
+
+    test('advances past a page whose games are all claimed', () => {
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 0, page: 1 }),
+            { action: 'advance', reason: 'no-claimable-games' },
+        )
+    })
+
+    test('claims claimable games then signals whether another page is allowed', () => {
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 3, page: 2 }),
+            { action: 'claim', reason: 'claimable-games', advanceAfter: true },
+        )
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 3, page: 200 }),
+            { action: 'claim', reason: 'claimable-games', advanceAfter: false },
+        )
+    })
+
+    test('stops at the max-page guard so repeated out-of-range pages cannot loop', () => {
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 0, page: 201 }),
+            { action: 'stop', reason: 'max-pages' },
+        )
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 0, page: 200 }),
+            { action: 'stop', reason: 'max-pages' },
+        )
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 25, claimableCount: 4, page: 201 }),
+            { action: 'stop', reason: 'max-pages' },
+        )
+    })
+
+    test('honours a caller-supplied maxPages and handles missing input', () => {
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 5, claimableCount: 0, page: 3, maxPages: 3 }),
+            { action: 'stop', reason: 'max-pages' },
+        )
+        assert.deepEqual(
+            decidePageAction({ gameRowCount: 5, claimableCount: 0, page: 2, maxPages: 3 }),
+            { action: 'advance', reason: 'no-claimable-games' },
+        )
+        assert.deepEqual(decidePageAction(), { action: 'stop', reason: 'end-of-bundle' })
     })
 })
 
