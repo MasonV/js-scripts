@@ -94,7 +94,7 @@ The generated block owns `UPDATE_BANNER_ID`, `META_URL`, `DOWNLOAD_URL`, `checkF
 - `SCRIPT_VERSION` — read from `GM_info.script.version`, falling back to `'__DEV__'`
 - `LOG_PREFIX` — e.g. `'[Script Name]'`; the banner strips the brackets to name the script
 
-Everything else is handled for you: the update URLs are read from `GM_info.script.updateURL`/`downloadURL` (with literal fallbacks for Greasemonkey), versions are compared numerically so a local build ahead of `main` never nags, dev builds skip the check entirely, the banner de-duplicates itself, and it carries a `✕ Dismiss` control scoped to the session and the offered version.
+Everything else is handled for you: the update URLs are read from `GM_info.script.updateURL`/`downloadURL` (with literal fallbacks for Greasemonkey), versions are compared numerically so a local build ahead of `main` never nags, dev builds skip the check entirely, successful checks are cached for 6 hours, failed lookups (non-200, unparseable body, network error, or timeout) back off for 30 minutes while keeping any cached remote version so a known update banner survives, the banner de-duplicates itself, and it carries a `✕ Dismiss` control scoped to the session and the offered version.
 
 Call `checkForUpdate()` at the top of the initialization block. `node tools/check-metadata.mjs` fails the build if a script is missing the markers, never calls `checkForUpdate()`, or has let its block drift from the template.
 
@@ -159,7 +159,7 @@ Before publishing a userscript change, run:
 node tools/check-metadata.mjs
 ```
 
-This validates `.user.js` / `.meta.js` pairs — matching metadata, correct update/download URLs, a wired-up update check, no unused `@grant`s, and no drift in the generated update-check block — while skipping archives, diagnostics, and local dev resources.
+This validates `.user.js` / `.meta.js` pairs — matching metadata, correct update/download URLs, a wired-up update check, no unused `@grant`s, no missing `@grant`s for any `GM_*` API (other than `GM_info`) or `unsafeWindow`, and no drift in the generated update-check block — while skipping archives, diagnostics, and local dev resources.
 
 ## Adding a New Script
 

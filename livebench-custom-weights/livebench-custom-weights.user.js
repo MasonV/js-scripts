@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LiveBench Custom Weights
 // @namespace    livebench-custom-weights
-// @version      0.2.1
+// @version      0.2.2
 // @description  Build your own score weights for the LiveBench suites and the parts beneath them, save them as profiles, and see the leaderboard re-ranked live
 // @match        https://livebench.ai/*
 // @match        https://www.livebench.ai/*
@@ -526,7 +526,12 @@
 	const UPDATE_DISMISS_KEY = 'livebench_custom_weights_update_dismissed_v'
 	const UPDATE_CHECKED_AT_KEY = 'livebench_custom_weights_update_checked_at'
 	const UPDATE_REMOTE_VERSION_KEY = 'livebench_custom_weights_update_remote_version'
+	const UPDATE_FAILED_KEY = 'livebench_custom_weights_update_last_check_failed'
 	const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
+	// A failed lookup backs off too, but for less time than a clean check so a
+	// transient blip recovers quickly while a 429 storm stays throttled.
+	const UPDATE_FAILURE_COOLDOWN_MS = 30 * 60 * 1000
+	const UPDATE_TIMEOUT_MS = 15 * 1000
 
 	// Tampermonkey exposes the script's own metadata block, so these URLs
 	// don't have to be hand-maintained in two places. Greasemonkey 4 does
@@ -576,20 +581,30 @@
 		try {
 			const checkedAt = Number(localStorage.getItem(UPDATE_CHECKED_AT_KEY) || 0)
 			const remote = localStorage.getItem(UPDATE_REMOTE_VERSION_KEY) || ''
-			return { checkedAt, remote }
+			const failed = localStorage.getItem(UPDATE_FAILED_KEY) === '1'
+			return { checkedAt, remote, failed }
 		} catch {
-			return { checkedAt: 0, remote: '' }
+			return { checkedAt: 0, remote: '', failed: false }
 		}
 	}
 
-	function setCachedUpdateState(checkedAt, remote) {
+	// Only overwrite the cached remote version when a fresh one was parsed, so a
+	// failed lookup keeps any update banner that was already known.
+	function setCachedUpdateState(checkedAt, remote, failed = false) {
 		try {
 			localStorage.setItem(UPDATE_CHECKED_AT_KEY, String(checkedAt))
 			if (remote) localStorage.setItem(UPDATE_REMOTE_VERSION_KEY, String(remote))
-			else localStorage.removeItem(UPDATE_REMOTE_VERSION_KEY)
+			if (failed) localStorage.setItem(UPDATE_FAILED_KEY, '1')
+			else localStorage.removeItem(UPDATE_FAILED_KEY)
 		} catch {
 			/* storage unavailable — fall back to uncached checks */
 		}
+	}
+
+	function recordUpdateFailure(reason) {
+		setCachedUpdateState(Date.now(), undefined, true)
+		const retryMinutes = Math.round(UPDATE_FAILURE_COOLDOWN_MS / 60000)
+		console.warn(`${LOG_PREFIX} Update check failed (${reason}); retrying in ${retryMinutes} min.`)
 	}
 
 	function checkForUpdate() {
@@ -601,20 +616,27 @@
 		}
 		const now = Date.now()
 		const cached = getCachedUpdateState()
-		if (cached.checkedAt > 0 && now - cached.checkedAt < UPDATE_COOLDOWN_MS) {
-			if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
-				showUpdateBanner(cached.remote)
-			}
-			return
+		// Show a known update even when the next lookup is throttled or fails.
+		if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
+			showUpdateBanner(cached.remote)
 		}
+		const cooldown = cached.failed ? UPDATE_FAILURE_COOLDOWN_MS : UPDATE_COOLDOWN_MS
+		if (cached.checkedAt > 0 && now - cached.checkedAt < cooldown) return
 		try {
 			GM_xmlhttpRequest({
 				method: 'GET',
 				url: META_URL + '?_=' + now,
+				timeout: UPDATE_TIMEOUT_MS,
 				onload(resp) {
-					if (resp.status !== 200) return
-					const match = resp.responseText.match(/@version\s+(\S+)/)
-					if (!match) return
+					if (resp.status !== 200) {
+						recordUpdateFailure(`HTTP ${resp.status}`)
+						return
+					}
+					const match = String(resp.responseText || '').match(/@version\s+(\S+)/)
+					if (!match) {
+						recordUpdateFailure('no @version in response')
+						return
+					}
 					const remote = match[1]
 					setCachedUpdateState(Date.now(), remote)
 					if (isNewerVersion(remote, SCRIPT_VERSION)) {
@@ -625,10 +647,14 @@
 					}
 				},
 				onerror() {
-					console.warn(`${LOG_PREFIX} Update check failed (network error)`)
+					recordUpdateFailure('network error')
+				},
+				ontimeout() {
+					recordUpdateFailure(`timeout after ${UPDATE_TIMEOUT_MS / 1000}s`)
 				},
 			})
 		} catch (e) {
+			setCachedUpdateState(Date.now(), undefined, true)
 			console.warn(`${LOG_PREFIX} Update check unavailable:`, e)
 		}
 	}

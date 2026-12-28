@@ -31,6 +31,7 @@ function loadLogic() {
         'isRevealPrompt',
         'classifyKeyfield',
         'isSteamRow',
+        'pickRevealedKey',
     ]
     // eslint-disable-next-line no-new-func
     return new Function(`${reLine}\n${body}\nreturn { ${names.join(', ')} }`)()
@@ -141,6 +142,44 @@ test('hasSteamLabel matches the Steam label only', () => {
     assert.equal(L.hasSteamLabel(['GOG.com']), false)
     assert.equal(L.hasSteamLabel(['Steam Deck Verified']), false)
     assert.equal(L.hasSteamLabel(undefined), false)
+})
+
+test('pickRevealedKey returns the new key for a uniquely named detached card', () => {
+    const entries = [
+        { name: 'Other Game', key: 'OLD01-AAAAA-BBBBB' },
+        { name: 'Gourdlets', key: 'NEW01-CCCCC-DDDDD' },
+    ]
+    assert.equal(
+        L.pickRevealedKey(entries, 'Gourdlets', ['OLD01-AAAAA-BBBBB']),
+        'NEW01-CCCCC-DDDDD',
+    )
+})
+
+test('pickRevealedKey refuses to guess when two cards share the name', () => {
+    const entries = [
+        { name: 'Gourdlets', key: 'AAAAA-BBBBB-CCCCC' },
+        { name: 'Gourdlets', key: 'DDDDD-EEEEE-FFFFF' },
+    ]
+    assert.equal(L.pickRevealedKey(entries, 'Gourdlets', ['AAAAA-BBBBB-CCCCC']), null)
+})
+
+test('pickRevealedKey ignores a key that was visible before the click', () => {
+    const entries = [{ name: 'Gourdlets', key: 'AAAAA-BBBBB-CCCCC' }]
+    assert.equal(L.pickRevealedKey(entries, 'Gourdlets', ['AAAAA-BBBBB-CCCCC']), null)
+})
+
+test('pickRevealedKey waits for a key on a uniquely named card', () => {
+    assert.equal(L.pickRevealedKey([{ name: 'Gourdlets', key: null }], 'Gourdlets', []), null)
+    assert.equal(L.pickRevealedKey([], 'Gourdlets', []), null)
+    assert.equal(L.pickRevealedKey([{ name: 'Other Game', key: 'AAAAA-BBBBB-CCCCC' }], 'Gourdlets', []), null)
+})
+
+test('pickRevealedKey rejects missing snapshots and malformed input', () => {
+    const entries = [{ name: 'Gourdlets', key: 'AAAAA-BBBBB-CCCCC' }]
+    assert.equal(L.pickRevealedKey(entries, 'Gourdlets', null), null)
+    assert.equal(L.pickRevealedKey(null, 'Gourdlets', []), null)
+    assert.equal(L.pickRevealedKey(entries, null, []), null)
+    assert.equal(L.pickRevealedKey([null, ...entries], 'Gourdlets', []), 'AAAAA-BBBBB-CCCCC')
 })
 
 test('isRevealPrompt matches likely reveal wording, not other buttons', () => {

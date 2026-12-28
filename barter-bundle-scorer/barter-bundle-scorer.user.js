@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Barter.vg Bundle Scorer
 // @namespace    barter-bundle-scorer
-// @version      6.7.13
+// @version      6.7.15
 // @description  Full-page bundle evaluation dashboard with per-game scoring, card grid, stats dashboard, and settings for Barter.vg bundle pages.
 // @match        *://barter.vg/bundle/*
 // @match        *://*.barter.vg/bundle/*
@@ -44,7 +44,12 @@
   const UPDATE_DISMISS_KEY = 'barter_bundle_scorer_update_dismissed_v'
   const UPDATE_CHECKED_AT_KEY = 'barter_bundle_scorer_update_checked_at'
   const UPDATE_REMOTE_VERSION_KEY = 'barter_bundle_scorer_update_remote_version'
+  const UPDATE_FAILED_KEY = 'barter_bundle_scorer_update_last_check_failed'
   const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
+  // A failed lookup backs off too, but for less time than a clean check so a
+  // transient blip recovers quickly while a 429 storm stays throttled.
+  const UPDATE_FAILURE_COOLDOWN_MS = 30 * 60 * 1000
+  const UPDATE_TIMEOUT_MS = 15 * 1000
 
   // Tampermonkey exposes the script's own metadata block, so these URLs
   // don't have to be hand-maintained in two places. Greasemonkey 4 does
@@ -94,20 +99,30 @@
     try {
       const checkedAt = Number(localStorage.getItem(UPDATE_CHECKED_AT_KEY) || 0)
       const remote = localStorage.getItem(UPDATE_REMOTE_VERSION_KEY) || ''
-      return { checkedAt, remote }
+      const failed = localStorage.getItem(UPDATE_FAILED_KEY) === '1'
+      return { checkedAt, remote, failed }
     } catch {
-      return { checkedAt: 0, remote: '' }
+      return { checkedAt: 0, remote: '', failed: false }
     }
   }
 
-  function setCachedUpdateState(checkedAt, remote) {
+  // Only overwrite the cached remote version when a fresh one was parsed, so a
+  // failed lookup keeps any update banner that was already known.
+  function setCachedUpdateState(checkedAt, remote, failed = false) {
     try {
       localStorage.setItem(UPDATE_CHECKED_AT_KEY, String(checkedAt))
       if (remote) localStorage.setItem(UPDATE_REMOTE_VERSION_KEY, String(remote))
-      else localStorage.removeItem(UPDATE_REMOTE_VERSION_KEY)
+      if (failed) localStorage.setItem(UPDATE_FAILED_KEY, '1')
+      else localStorage.removeItem(UPDATE_FAILED_KEY)
     } catch {
       /* storage unavailable — fall back to uncached checks */
     }
+  }
+
+  function recordUpdateFailure(reason) {
+    setCachedUpdateState(Date.now(), undefined, true)
+    const retryMinutes = Math.round(UPDATE_FAILURE_COOLDOWN_MS / 60000)
+    console.warn(`${LOG_PREFIX} Update check failed (${reason}); retrying in ${retryMinutes} min.`)
   }
 
   function checkForUpdate() {
@@ -119,20 +134,27 @@
     }
     const now = Date.now()
     const cached = getCachedUpdateState()
-    if (cached.checkedAt > 0 && now - cached.checkedAt < UPDATE_COOLDOWN_MS) {
-      if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
-        showUpdateBanner(cached.remote)
-      }
-      return
+    // Show a known update even when the next lookup is throttled or fails.
+    if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
+      showUpdateBanner(cached.remote)
     }
+    const cooldown = cached.failed ? UPDATE_FAILURE_COOLDOWN_MS : UPDATE_COOLDOWN_MS
+    if (cached.checkedAt > 0 && now - cached.checkedAt < cooldown) return
     try {
       GM_xmlhttpRequest({
         method: 'GET',
         url: META_URL + '?_=' + now,
+        timeout: UPDATE_TIMEOUT_MS,
         onload(resp) {
-          if (resp.status !== 200) return
-          const match = resp.responseText.match(/@version\s+(\S+)/)
-          if (!match) return
+          if (resp.status !== 200) {
+            recordUpdateFailure(`HTTP ${resp.status}`)
+            return
+          }
+          const match = String(resp.responseText || '').match(/@version\s+(\S+)/)
+          if (!match) {
+            recordUpdateFailure('no @version in response')
+            return
+          }
           const remote = match[1]
           setCachedUpdateState(Date.now(), remote)
           if (isNewerVersion(remote, SCRIPT_VERSION)) {
@@ -143,10 +165,14 @@
           }
         },
         onerror() {
-          console.warn(`${LOG_PREFIX} Update check failed (network error)`)
+          recordUpdateFailure('network error')
+        },
+        ontimeout() {
+          recordUpdateFailure(`timeout after ${UPDATE_TIMEOUT_MS / 1000}s`)
         },
       })
     } catch (e) {
+      setCachedUpdateState(Date.now(), undefined, true)
       console.warn(`${LOG_PREFIX} Update check unavailable:`, e)
     }
   }
@@ -504,6 +530,12 @@
     }
     .bvg-settings-btn:hover {
       color: #e6edf3; border-color: #58a6ff; background: #1a2332;
+    }
+    .bvg-settings-btn-danger {
+      color: #f85149; border-color: #da3633;
+    }
+    .bvg-settings-btn-danger:hover {
+      color: #fff; border-color: #da3633; background: #da3633;
     }
     .bvg-toolbar-spacer { flex: 1; }
 
@@ -1692,7 +1724,7 @@
       </div>
       <div style="margin-top:8px;display:flex;gap:8px;">
         <button class="bvg-settings-btn" id="bvg-settings-apply">Apply &amp; re-score</button>
-        <button class="bvg-settings-btn" id="bvg-settings-reset">Reset defaults</button>
+        <button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-settings-reset">Reset defaults</button>
       </div>
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid #21262d;">
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:#8b949e;font-weight:600;margin-bottom:6px;">Presets</div>
@@ -1702,7 +1734,7 @@
             ${Object.keys(loadPresets()).map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('')}
           </select>
           <button class="bvg-settings-btn" id="bvg-preset-load">Load</button>
-          <button class="bvg-settings-btn" id="bvg-preset-delete" style="color:#f85149;">Delete</button>
+          <button class="bvg-settings-btn bvg-settings-btn-danger" id="bvg-preset-delete">Delete</button>
           <input type="text" id="bvg-preset-name" placeholder="Preset name…" style="background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;padding:4px 8px;font-size:12px;width:140px;">
           <button class="bvg-settings-btn" id="bvg-preset-save">Save</button>
         </div>
@@ -2477,6 +2509,7 @@
         closeModal();
         run();
       } else if (id === 'bvg-settings-reset') {
+        if (!window.confirm('Reset all settings to defaults? This cannot be undone.')) return;
         SETTINGS = clone(DEFAULT_SETTINGS);
         saveSettings(SETTINGS);
         closeModal();
@@ -2504,6 +2537,7 @@
         const select = modal.querySelector('#bvg-preset-select');
         const name = select?.value;
         if (!name) return;
+        if (!window.confirm(`Delete the preset "${name}"? This cannot be undone.`)) return;
         deletePreset(name);
         const panel = modal.querySelector('#bvg-settings-panel');
         if (panel) panel.innerHTML = buildSettingsHTML();

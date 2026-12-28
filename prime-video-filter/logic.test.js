@@ -30,6 +30,7 @@ function loadPureLogic() {
 		'hideReason',
 		'isRatingFresh',
 		'detailKey',
+		'classifyRatingPage',
 		'formatRating',
 		'roundTo',
 		'parseRetryAfterMs',
@@ -47,6 +48,25 @@ function loadPureLogic() {
 }
 
 const L = loadPureLogic()
+
+// Saved snippets standing in for the HTTP 200 pages Amazon serves instead of
+// a title detail page. The exact markers still need a live capture (see the
+// script's TODO); each one here pins a marker the classifier relies on.
+const CAPTCHA_PAGE_HTML =
+	'<!doctype html><html><head><title>Robot Check</title></head><body>' +
+	'<form method="get" action="/errors/validateCaptcha" name="captcha-form">' +
+	'<input id="captchacharacters" name="field-keywords" type="text">' +
+	'</form>' +
+	'<p>To discuss automated access to Amazon data please contact api-services-support@amazon.com.</p>' +
+	'</body></html>'
+
+const SIGNIN_PAGE_HTML =
+	'<html><body><form name="signIn" action="/ap/signin">' +
+	'<input type="email" name="email"></form></body></html>'
+
+const DETAIL_PAGE_HTML =
+	'<html><body><script>window.__DATA__={"imdbRating":8.1}</script>' +
+	'<a href="/ap/signin">Sign in</a></body></html>'
 
 const ALL_ON = {
 	enabled: true,
@@ -214,6 +234,70 @@ test('detailKey', () => {
 	assert.equal(L.detailKey(null), null)
 })
 
+test('classifyRatingPage flags robot-check pages by URL or body', () => {
+	// Redirected to Amazon's CAPTCHA page.
+	assert.equal(
+		L.classifyRatingPage(
+			'https://www.amazon.com/errors/validateCaptcha?amzn=abc&amzn-r=detail',
+			'<html></html>'
+		),
+		'captcha'
+	)
+	// A 200 challenge served under the detail URL is caught by its body.
+	assert.equal(
+		L.classifyRatingPage('https://www.primevideo.com/detail/0ABCDEF123', CAPTCHA_PAGE_HTML),
+		'captcha'
+	)
+	// Each body marker stands on its own.
+	assert.equal(
+		L.classifyRatingPage(
+			'https://www.primevideo.com/detail/0ABCDEF123',
+			'<form action="/errors/validateCaptcha"></form>'
+		),
+		'captcha'
+	)
+	assert.equal(
+		L.classifyRatingPage(
+			'https://www.primevideo.com/detail/0ABCDEF123',
+			'<p>Contact api-services-support@amazon.com</p>'
+		),
+		'captcha'
+	)
+	assert.equal(
+		L.classifyRatingPage(
+			'https://www.primevideo.com/detail/0ABCDEF123',
+			'<input id="captchacharacters" name="field-keywords">'
+		),
+		'captcha'
+	)
+})
+
+test('classifyRatingPage flags sign-in redirects and passes detail pages', () => {
+	assert.equal(
+		L.classifyRatingPage(
+			'https://www.amazon.com/ap/signin?openid.return_to=https%3A%2F%2Fwww.primevideo.com%2Fdetail%2F0A',
+			SIGNIN_PAGE_HTML
+		),
+		'signin'
+	)
+	assert.equal(
+		L.classifyRatingPage('https://www.primevideo.com/detail/0ABCDEF123', DETAIL_PAGE_HTML),
+		'detail'
+	)
+	// A sign-in link in the detail page's own markup is not a sign-in response.
+	assert.equal(
+		L.classifyRatingPage('https://www.primevideo.com/detail/0ABCDEF123', SIGNIN_PAGE_HTML),
+		'detail'
+	)
+	// A /ap/signin mention in a query value doesn't make it a sign-in redirect.
+	assert.equal(
+		L.classifyRatingPage('https://www.primevideo.com/detail/0A?next=/ap/signin', DETAIL_PAGE_HTML),
+		'detail'
+	)
+	assert.equal(L.classifyRatingPage('', ''), 'detail')
+	assert.equal(L.classifyRatingPage(null, null), 'detail')
+})
+
 test('formatRating and roundTo', () => {
 	assert.equal(L.formatRating(7), '7.0')
 	assert.equal(L.roundTo(7.04, 0.1), 7)
@@ -260,6 +344,7 @@ test('recordRatingFailure halts at threshold and ignores subsequent concurrent f
 		consecutiveFailures: 1,
 		haltedReason: null,
 		justHalted: false,
+		immediate: false,
 		delayMs: 200,
 	})
 
@@ -276,6 +361,7 @@ test('recordRatingFailure halts at threshold and ignores subsequent concurrent f
 		consecutiveFailures: 2,
 		haltedReason: null,
 		justHalted: false,
+		immediate: false,
 		delayMs: 400,
 	})
 
@@ -292,6 +378,7 @@ test('recordRatingFailure halts at threshold and ignores subsequent concurrent f
 		consecutiveFailures: 3,
 		haltedReason: 'HTTP 503',
 		justHalted: true,
+		immediate: false,
 		delayMs: 800,
 	})
 
@@ -310,6 +397,33 @@ test('recordRatingFailure halts at threshold and ignores subsequent concurrent f
 		consecutiveFailures: 3,
 		haltedReason: 'HTTP 503',
 		justHalted: false,
+		immediate: false,
 		delayMs: 0,
 	})
+})
+
+test('recordRatingFailure halts immediately on a bot challenge', () => {
+	const err = new Error('Amazon robot check (CAPTCHA) page')
+	err.haltImmediately = true
+	const outcome = L.recordRatingFailure(0, null, err, 3, 100, 10000)
+	assert.deepEqual(outcome, {
+		ignored: false,
+		consecutiveFailures: 1,
+		haltedReason: 'Amazon robot check (CAPTCHA) page',
+		justHalted: true,
+		immediate: true,
+		delayMs: 0,
+	})
+
+	// A later concurrent challenge after the halt is ignored, not re-halted.
+	const after = L.recordRatingFailure(
+		outcome.consecutiveFailures,
+		outcome.haltedReason,
+		err,
+		3,
+		100,
+		10000
+	)
+	assert.equal(after.ignored, true)
+	assert.equal(after.justHalted, false)
 })

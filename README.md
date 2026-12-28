@@ -171,7 +171,7 @@ A userscript for [Barter.vg](https://barter.vg) bundle pages that replaces the b
 - Automatic owned-game detection (via Barter's library indicator) with manual toggle
 - DLC / soundtrack / artbook detection — excluded from bundle scores
 - Tiered bundle support with per-tier average and best scores
-- Named custom presets: save the current settings, load one, or delete it
+- Named custom presets: save the current settings, load one, or delete it (with a confirmation); Reset defaults also confirms before replacing your settings
 - Multi-currency tier price display and JSON export
 - Configurable weights, MSRP cap, confidence anchor, and Wilson-adjusted rating mode
 - One-click "Copy Summary" to clipboard
@@ -244,9 +244,9 @@ https://greasyfork.org/en/scripts/405532-itch-io-autoclaim
 
 - Claims all unclaimed games on the current page via `fetch()` POST — no DOM clicking, no page flicker
 - Rate-limit mitigation: rolling 60 claims/min throughput cap, exponential backoff (up to 10s) on failures, `Retry-After` header support, and automatic halt after 3 consecutive failures (HTTP 429, session expiry `/login` redirect, or network/server errors)
-- Automatically advances to the next page after finishing each page and resumes claiming seamlessly
+- Automatically advances to the next page after finishing or skipping a fully claimed page, and resumes claiming seamlessly
 - Survives page navigation using `sessionStorage` so the run continues uninterrupted across as many pages as the bundle has
-- Stops automatically when no claimable games are found (end of bundle)
+- "Claim All Pages" starts from page 1, skips fully claimed pages instead of stopping, and ends only when a page has no game rows or a 200-page guard trips
 - Floating dark panel with "Claim All Pages" (full run) and "Claim This Page" (single page) buttons
 - Live status line showing current game name and position (e.g. "Claiming 3/12: Celeste")
 - Running claimed-total counter persisted across pages

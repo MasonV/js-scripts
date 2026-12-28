@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Itch Bundle Autoclaim
 // @namespace    itch-bundle-autoclaim
-// @version      1.3.2
+// @version      1.3.4
 // @description  Claims all unclaimed games on an itch.io bundle download page, with automatic pagination
 // @match        https://itch.io/bundle/download/*
 // @homepageURL  https://github.com/MasonV/js-scripts
@@ -36,6 +36,8 @@
     const MAX_CONSECUTIVE_FAILURES = 3
     const MAX_CLAIMS_PER_MINUTE = 60
     const RATE_WINDOW_MS = 60 * 1000
+    const MAX_PAGES = 200          // safety cap so a repeated last page cannot loop forever
+    const GAME_ROW_CONTAINER_SELECTOR = '.game_row'
     const GAME_ROW_SELECTOR = '.game_row form.form:not([data-ica-claimed="1"])'
 
     // ═══════════════════════════════════════════════════════════════════
@@ -176,6 +178,31 @@
         }
     }
 
+    function decidePageAction({
+        gameRowCount,
+        claimableCount,
+        page,
+        maxPages = MAX_PAGES,
+    } = {}) {
+        const rows = Math.max(0, Math.floor(Number(gameRowCount) || 0))
+        const claimable = Math.max(0, Math.floor(Number(claimableCount) || 0))
+        const currentPage = Math.max(1, Math.floor(Number(page) || 1))
+        const limit = Math.max(1, Math.floor(Number(maxPages) || MAX_PAGES))
+
+        if (rows === 0) return { action: 'stop', reason: 'end-of-bundle' }
+        if (currentPage > limit) return { action: 'stop', reason: 'max-pages' }
+        if (claimable === 0) {
+            return currentPage >= limit
+                ? { action: 'stop', reason: 'max-pages' }
+                : { action: 'advance', reason: 'no-claimable-games' }
+        }
+        return {
+            action: 'claim',
+            reason: 'claimable-games',
+            advanceAfter: currentPage < limit,
+        }
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     //  LOGGING
     // ═══════════════════════════════════════════════════════════════════
@@ -196,7 +223,12 @@
     const UPDATE_DISMISS_KEY = 'itch_bundle_autoclaim_update_dismissed_v'
     const UPDATE_CHECKED_AT_KEY = 'itch_bundle_autoclaim_update_checked_at'
     const UPDATE_REMOTE_VERSION_KEY = 'itch_bundle_autoclaim_update_remote_version'
+    const UPDATE_FAILED_KEY = 'itch_bundle_autoclaim_update_last_check_failed'
     const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
+    // A failed lookup backs off too, but for less time than a clean check so a
+    // transient blip recovers quickly while a 429 storm stays throttled.
+    const UPDATE_FAILURE_COOLDOWN_MS = 30 * 60 * 1000
+    const UPDATE_TIMEOUT_MS = 15 * 1000
 
     // Tampermonkey exposes the script's own metadata block, so these URLs
     // don't have to be hand-maintained in two places. Greasemonkey 4 does
@@ -246,20 +278,30 @@
         try {
             const checkedAt = Number(localStorage.getItem(UPDATE_CHECKED_AT_KEY) || 0)
             const remote = localStorage.getItem(UPDATE_REMOTE_VERSION_KEY) || ''
-            return { checkedAt, remote }
+            const failed = localStorage.getItem(UPDATE_FAILED_KEY) === '1'
+            return { checkedAt, remote, failed }
         } catch {
-            return { checkedAt: 0, remote: '' }
+            return { checkedAt: 0, remote: '', failed: false }
         }
     }
 
-    function setCachedUpdateState(checkedAt, remote) {
+    // Only overwrite the cached remote version when a fresh one was parsed, so a
+    // failed lookup keeps any update banner that was already known.
+    function setCachedUpdateState(checkedAt, remote, failed = false) {
         try {
             localStorage.setItem(UPDATE_CHECKED_AT_KEY, String(checkedAt))
             if (remote) localStorage.setItem(UPDATE_REMOTE_VERSION_KEY, String(remote))
-            else localStorage.removeItem(UPDATE_REMOTE_VERSION_KEY)
+            if (failed) localStorage.setItem(UPDATE_FAILED_KEY, '1')
+            else localStorage.removeItem(UPDATE_FAILED_KEY)
         } catch {
             /* storage unavailable — fall back to uncached checks */
         }
+    }
+
+    function recordUpdateFailure(reason) {
+        setCachedUpdateState(Date.now(), undefined, true)
+        const retryMinutes = Math.round(UPDATE_FAILURE_COOLDOWN_MS / 60000)
+        console.warn(`${LOG_PREFIX} Update check failed (${reason}); retrying in ${retryMinutes} min.`)
     }
 
     function checkForUpdate() {
@@ -271,20 +313,27 @@
         }
         const now = Date.now()
         const cached = getCachedUpdateState()
-        if (cached.checkedAt > 0 && now - cached.checkedAt < UPDATE_COOLDOWN_MS) {
-            if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
-                showUpdateBanner(cached.remote)
-            }
-            return
+        // Show a known update even when the next lookup is throttled or fails.
+        if (cached.remote && isNewerVersion(cached.remote, SCRIPT_VERSION)) {
+            showUpdateBanner(cached.remote)
         }
+        const cooldown = cached.failed ? UPDATE_FAILURE_COOLDOWN_MS : UPDATE_COOLDOWN_MS
+        if (cached.checkedAt > 0 && now - cached.checkedAt < cooldown) return
         try {
             GM_xmlhttpRequest({
                 method: 'GET',
                 url: META_URL + '?_=' + now,
+                timeout: UPDATE_TIMEOUT_MS,
                 onload(resp) {
-                    if (resp.status !== 200) return
-                    const match = resp.responseText.match(/@version\s+(\S+)/)
-                    if (!match) return
+                    if (resp.status !== 200) {
+                        recordUpdateFailure(`HTTP ${resp.status}`)
+                        return
+                    }
+                    const match = String(resp.responseText || '').match(/@version\s+(\S+)/)
+                    if (!match) {
+                        recordUpdateFailure('no @version in response')
+                        return
+                    }
                     const remote = match[1]
                     setCachedUpdateState(Date.now(), remote)
                     if (isNewerVersion(remote, SCRIPT_VERSION)) {
@@ -295,10 +344,14 @@
                     }
                 },
                 onerror() {
-                    console.warn(`${LOG_PREFIX} Update check failed (network error)`)
+                    recordUpdateFailure('network error')
+                },
+                ontimeout() {
+                    recordUpdateFailure(`timeout after ${UPDATE_TIMEOUT_MS / 1000}s`)
                 },
             })
         } catch (e) {
+            setCachedUpdateState(Date.now(), undefined, true)
             console.warn(`${LOG_PREFIX} Update check unavailable:`, e)
         }
     }
@@ -739,10 +792,22 @@
         return isNaN(p) || p < 1 ? 1 : p
     }
 
-    function getNextPageUrl() {
+    function getPageUrl(page) {
         const url = new URL(window.location.href)
-        url.searchParams.set('page', getCurrentPage() + 1)
+        if (page <= 1) {
+            url.searchParams.delete('page')
+        } else {
+            url.searchParams.set('page', String(page))
+        }
         return url.toString()
+    }
+
+    function getNextPageUrl() {
+        return getPageUrl(getCurrentPage() + 1)
+    }
+
+    function getGameRows() {
+        return Array.from(document.querySelectorAll(GAME_ROW_CONTAINER_SELECTOR))
     }
 
     function getClaimableForms() {
@@ -903,23 +968,53 @@
         }
     }
 
+    function finishRun(state, statusText, tone) {
+        clearState()
+        isMultiPageRun = false
+        updateStatus(statusText, tone)
+        updateCounter(state.totalClaimed)
+        setButtonsEnabled(true)
+    }
+
     async function runCurrentPage(state) {
         state.pagesVisited++
+        const page = getCurrentPage()
+        const rows = getGameRows()
         const forms = getClaimableForms()
+        const decision = decidePageAction({
+            gameRowCount: rows.length,
+            claimableCount: forms.length,
+            page,
+        })
 
-        if (forms.length === 0) {
-            // No claimable games — either past the last page or nothing left to claim
-            clearState()
-            isMultiPageRun = false
-            const pages = state.pagesVisited - 1
-            log(`Finished. Total: ${state.totalClaimed} claimed across ${pages} page(s)`)
-            updateStatus('All done!')
-            updateCounter(state.totalClaimed)
-            setButtonsEnabled(true)
+        if (decision.action === 'stop') {
+            if (decision.reason === 'max-pages') {
+                warn(`Stopping at page ${page}: reached max-page guard (${MAX_PAGES}).`)
+                log(`Stopped. Total: ${state.totalClaimed} claimed across ${state.pagesVisited} page(s)`)
+                finishRun(state, `Stopped at page ${page} (max-page guard)`, 'error')
+            } else {
+                const pages = Math.max(0, state.pagesVisited - 1)
+                log(`Finished. Total: ${state.totalClaimed} claimed across ${pages} page(s)`)
+                finishRun(state, 'All done!')
+            }
             return
         }
 
-        log(`Page ${getCurrentPage()}: ${forms.length} claimable game(s)`)
+        if (decision.action === 'advance') {
+            log(`Page ${page}: ${rows.length} game row(s), none claimable — moving to next page`)
+            saveState(state)
+            updateStatus(`Page ${page} has no unclaimed games — moving to next page...`)
+            await sleep(NAV_DELAY_MS)
+            if (runAborted) {
+                clearState()
+                isMultiPageRun = false
+                return
+            }
+            window.location.replace(getNextPageUrl())
+            return
+        }
+
+        log(`Page ${page}: ${forms.length} claimable game(s)`)
         saveState(state)
 
         const { claimedThisPage, halted, aborted, errorReason } = await claimAllOnPage(
@@ -947,9 +1042,16 @@
         }
 
         saveState(state)
-        log(`Page ${getCurrentPage()}: claimed ${claimedThisPage}, total so far ${state.totalClaimed}`)
+        log(`Page ${page}: claimed ${claimedThisPage}, total so far ${state.totalClaimed}`)
 
-        updateStatus(`Page ${getCurrentPage()} done — moving to next page...`)
+        if (!decision.advanceAfter) {
+            warn(`Stopping at page ${page}: reached max-page guard (${MAX_PAGES}).`)
+            log(`Stopped. Total: ${state.totalClaimed} claimed across ${state.pagesVisited} page(s)`)
+            finishRun(state, `Stopped at page ${page} (max-page guard)`, 'error')
+            return
+        }
+
+        updateStatus(`Page ${page} done — moving to next page...`)
         await sleep(NAV_DELAY_MS)
         if (runAborted) {
             clearState()
@@ -971,6 +1073,13 @@
         }
         saveState(state)
         setButtonsEnabled(false)
+        const page = getCurrentPage()
+        if (page > 1) {
+            log(`Starting Claim All Pages from page 1 (currently on page ${page})`)
+            updateStatus('Starting from page 1...')
+            window.location.replace(getPageUrl(1))
+            return
+        }
         await runCurrentPage(state)
     }
 

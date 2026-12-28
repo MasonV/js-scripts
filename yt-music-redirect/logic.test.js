@@ -26,6 +26,8 @@ function loadYtMusicRedirectLogic() {
 			getChannelIdFromPath,
 			mergeChannelMaps,
 			isSkipOnceValid,
+			decideSkipOnce,
+			retainSkippedVideoId,
 			sortChannelEntries,
 			getChannelRedirectStatus,
 			extractVideoDetailsFromPlayerResponse,
@@ -45,6 +47,8 @@ const {
 	getChannelIdFromPath,
 	mergeChannelMaps,
 	isSkipOnceValid,
+	decideSkipOnce,
+	retainSkippedVideoId,
 	sortChannelEntries,
 	getChannelRedirectStatus,
 	extractVideoDetailsFromPlayerResponse,
@@ -252,6 +256,63 @@ describe('shared storage and skip-once helpers', () => {
 		assert.equal(isSkipOnceValid(entry, 'vid1', 5000), false)
 		assert.equal(isSkipOnceValid(entry, 'vid2', 1000), false)
 		assert.equal(isSkipOnceValid(null, 'vid1', 1000), false)
+	})
+
+	test('decideSkipOnce consumes a matching token and remembers the video', () => {
+		const entry = { videoId: 'vid1', expiresAt: 5000 }
+		assert.deepEqual(decideSkipOnce({ videoId: 'vid1', skipEntry: entry, skippedVideoId: null, now: 1000 }), {
+			skip: true,
+			consumeToken: true,
+			skippedVideoId: 'vid1',
+		})
+		// A token for another video must not be consumed by the current one.
+		const otherEntry = { videoId: 'vid2', expiresAt: 5000 }
+		assert.deepEqual(
+			decideSkipOnce({ videoId: 'vid1', skipEntry: otherEntry, skippedVideoId: null, now: 1000 }),
+			{ skip: false, consumeToken: false, skippedVideoId: null }
+		)
+	})
+
+	test('decideSkipOnce keeps skipping the same video after the token is consumed', () => {
+		// The second evaluation (yt-navigate-finish after document-idle) has no
+		// token left, but the remembered videoId keeps the skip in force.
+		assert.deepEqual(
+			decideSkipOnce({ videoId: 'vid1', skipEntry: null, skippedVideoId: 'vid1', now: 1000 }),
+			{ skip: true, consumeToken: false, skippedVideoId: 'vid1' }
+		)
+		// An expired token still falls back to the remembered video.
+		const expired = { videoId: 'vid1', expiresAt: 500 }
+		assert.deepEqual(decideSkipOnce({ videoId: 'vid1', skipEntry: expired, skippedVideoId: 'vid1', now: 1000 }), {
+			skip: true,
+			consumeToken: false,
+			skippedVideoId: 'vid1',
+		})
+	})
+
+	test('decideSkipOnce drops the memory when the video differs or is missing', () => {
+		assert.deepEqual(
+			decideSkipOnce({ videoId: 'vid2', skipEntry: null, skippedVideoId: 'vid1', now: 1000 }),
+			{ skip: false, consumeToken: false, skippedVideoId: null }
+		)
+		assert.deepEqual(decideSkipOnce({ videoId: null, skipEntry: null, skippedVideoId: 'vid1', now: 1000 }), {
+			skip: false,
+			consumeToken: false,
+			skippedVideoId: null,
+		})
+		// An expired token for the current video does not skip.
+		const expired = { videoId: 'vid2', expiresAt: 500 }
+		assert.deepEqual(decideSkipOnce({ videoId: 'vid2', skipEntry: expired, skippedVideoId: 'vid1', now: 1000 }), {
+			skip: false,
+			consumeToken: false,
+			skippedVideoId: null,
+		})
+	})
+
+	test('retainSkippedVideoId keeps the memory only while the URL stays on the video', () => {
+		assert.equal(retainSkippedVideoId('vid1', 'vid1'), 'vid1')
+		assert.equal(retainSkippedVideoId('vid1', 'vid2'), null)
+		assert.equal(retainSkippedVideoId('vid1', null), null)
+		assert.equal(retainSkippedVideoId(null, 'vid1'), null)
 	})
 
 	test('sortChannelEntries orders newest-first then alphabetically by name', () => {

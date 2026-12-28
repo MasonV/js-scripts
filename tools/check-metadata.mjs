@@ -126,13 +126,10 @@ function scriptBody(text) {
   return end === -1 ? text : text.slice(end)
 }
 
-const GRANT_REQUIRED_APIS = [
-  'GM_xmlhttpRequest',
-  'GM_addStyle',
-  'GM_openInTab',
-  'GM_registerMenuCommand',
-  'unsafeWindow',
-]
+// Any GM_* identifier in the body needs a matching @grant, except GM_info
+// (built in, no grant required). unsafeWindow shares the same grant gate.
+const GRANT_EXEMPT_APIS = new Set(['GM_info'])
+const GRANT_API_IDENTIFIER = /(?<![\w$])(?:GM_[A-Za-z]+|unsafeWindow)(?![\w$])/g
 
 const REGEX_PREFIX_KEYWORDS = new Set([
   'await',
@@ -154,13 +151,48 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 // Grant names in comments must not count as usage. This scanner keeps quoted
 // strings and regex literals intact, including URLs and escaped regex slashes,
 // while replacing comments with whitespace so adjacent tokens stay separate.
-export function stripComments(source) {
+// With `maskLiterals`, string/regex contents are also blanked so names that
+// only appear inside strings don't look like API calls. Template `${}`
+// expressions stay code in both modes.
+function scanSource(source, maskLiterals) {
   let result = ''
   let i = 0
   let canStartRegex = true
+  let inTemplate = false
+  const templateExprDepths = []
+
+  const keep = text => (maskLiterals ? text.replace(/[^\n]/g, ' ') : text)
 
   while (i < source.length) {
     const ch = source[i]
+
+    if (inTemplate) {
+      if (ch === '\\') {
+        const end = Math.min(source.length, i + 2)
+        result += keep(source.slice(i, end))
+        i = end
+        continue
+      }
+      if (ch === '`') {
+        result += '`'
+        i++
+        inTemplate = false
+        canStartRegex = false
+        continue
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        result += '${'
+        i += 2
+        inTemplate = false
+        templateExprDepths.push(0)
+        canStartRegex = true
+        continue
+      }
+      result += keep(ch)
+      i++
+      continue
+    }
+
     const next = source[i + 1]
 
     if (ch === '/' && next === '/') {
@@ -184,7 +216,7 @@ export function stripComments(source) {
       continue
     }
 
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === "'" || ch === '"') {
       const quote = ch
       const start = i++
       while (i < source.length) {
@@ -198,7 +230,15 @@ export function stripComments(source) {
         }
         i++
       }
-      result += source.slice(start, i)
+      result += keep(source.slice(start, i))
+      canStartRegex = false
+      continue
+    }
+
+    if (ch === '`') {
+      result += '`'
+      i++
+      inTemplate = true
       canStartRegex = false
       continue
     }
@@ -222,7 +262,7 @@ export function stripComments(source) {
         }
         i++
       }
-      result += source.slice(start, i)
+      result += keep(source.slice(start, i))
       canStartRegex = false
       continue
     }
@@ -251,7 +291,25 @@ export function stripComments(source) {
       continue
     }
 
-    if (ch === ')' || ch === ']' || ch === '}') {
+    if (ch === '{' && templateExprDepths.length) {
+      templateExprDepths[templateExprDepths.length - 1]++
+    }
+
+    if (ch === '}') {
+      if (templateExprDepths.length) {
+        const top = templateExprDepths.length - 1
+        if (templateExprDepths[top] === 0) {
+          templateExprDepths.pop()
+          inTemplate = true
+          result += '}'
+          i++
+          canStartRegex = false
+          continue
+        }
+        templateExprDepths[top]--
+      }
+      canStartRegex = false
+    } else if (ch === ')' || ch === ']') {
       canStartRegex = false
     } else if (!/\s/.test(ch)) {
       canStartRegex = true
@@ -264,19 +322,31 @@ export function stripComments(source) {
   return result
 }
 
+export function stripComments(source) {
+  return scanSource(source, false)
+}
+
+// Comment-free and literal-free projection: only real code remains.
+function codeOnly(source) {
+  return scanSource(source, true)
+}
+
 export function checkGrants(grants, body) {
   const errors = []
-  const strippedBody = stripComments(body)
+  const code = codeOnly(body)
 
   for (const grant of grants) {
     if (grant === 'none') continue
-    if (!new RegExp(`\\b${grant}\\b`).test(strippedBody)) {
+    if (!new RegExp(`\\b${grant}\\b`).test(code)) {
       errors.push(`@grant ${grant} is never used`)
     }
   }
 
-  for (const api of GRANT_REQUIRED_APIS) {
-    if (new RegExp(`\\b${api}\\b`).test(strippedBody) && !grants.includes(api)) {
+  const reported = new Set()
+  for (const [api] of code.matchAll(GRANT_API_IDENTIFIER)) {
+    if (GRANT_EXEMPT_APIS.has(api) || reported.has(api)) continue
+    reported.add(api)
+    if (!grants.includes(api)) {
       errors.push(`${api} is used in script body but missing // @grant ${api}`)
     }
   }
