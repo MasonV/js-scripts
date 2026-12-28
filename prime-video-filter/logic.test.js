@@ -209,3 +209,155 @@ test('script makes no background fetch calls to Amazon (Tcd06f1db)', () => {
 	const src = fs.readFileSync(path.join(__dirname, 'prime-video-filter.user.js'), 'utf8')
 	assert.equal(/\bfetch\s*\(/.test(src), false)
 })
+
+
+function scriptSource() {
+	return fs.readFileSync(path.join(__dirname, 'prime-video-filter.user.js'), 'utf8')
+}
+
+// Slice one named function out of the userscript by matching braces, so these
+// tests run the shipped code rather than a hand-copied duplicate.
+function extractFunction(src, name) {
+	const start = src.indexOf(`function ${name}(`)
+	assert.ok(start > 0, `${name} not found in userscript`)
+	let depth = 0
+	for (let i = src.indexOf('{', start); i < src.length; i++) {
+		if (src[i] === '{') depth++
+		else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1)
+	}
+	throw new Error(`unbalanced braces in ${name}`)
+}
+
+test('SPA navigation refreshes counts (T31bc61df)', () => {
+	const startWatching = extractFunction(scriptSource(), 'startWatching')
+
+	let href = 'https://www.primevideo.com/storefront'
+	const listeners = {}
+	const observers = []
+	let scheduleCalls = 0
+	let cardChecks = 0
+
+	const location = {
+		get href() {
+			return href
+		},
+	}
+	const window = {
+		addEventListener(type, fn) {
+			listeners[type] = fn
+		},
+	}
+	const navigation = {
+		addEventListener(type, fn) {
+			listeners[`navigation:${type}`] = fn
+		},
+	}
+	class MutationObserver {
+		constructor(callback) {
+			this.callback = callback
+			observers.push(this)
+		}
+		observe() {}
+	}
+	const document = { body: {} }
+	const scheduleApply = () => {
+		scheduleCalls++
+	}
+	const isOwnUi = () => false
+	const mayAffectCards = () => {
+		cardChecks++
+		return false
+	}
+
+	// eslint-disable-next-line no-new-func
+	new Function(
+		'location',
+		'window',
+		'navigation',
+		'MutationObserver',
+		'document',
+		'scheduleApply',
+		'isOwnUi',
+		'mayAffectCards',
+		`${startWatching}\nstartWatching()`
+	)(location, window, navigation, MutationObserver, document, scheduleApply, isOwnUi, mayAffectCards)
+
+	assert.equal(typeof listeners.popstate, 'function', 'popstate listener registered')
+	assert.equal(
+		typeof listeners['navigation:navigatesuccess'],
+		'function',
+		'navigatesuccess listener registered'
+	)
+	assert.equal(observers.length, 1, 'mutation observer installed')
+
+	// Same URL: nothing to refresh.
+	listeners.popstate()
+	assert.equal(scheduleCalls, 0)
+	assert.equal(cardChecks, 0)
+
+	// A navigation schedules one pass, and repeat events for the same URL do not.
+	href = 'https://www.primevideo.com/detail/0ABCDEF123'
+	listeners.popstate()
+	assert.equal(scheduleCalls, 1)
+	listeners.popstate()
+	assert.equal(scheduleCalls, 1)
+
+	// pushState navigations have no popstate; the observer notices the URL
+	// change and skips card scanning for that batch.
+	href = 'https://www.primevideo.com/storefront'
+	observers[0].callback([])
+	assert.equal(scheduleCalls, 2)
+	assert.equal(cardChecks, 0)
+
+	// An ordinary DOM mutation still runs card detection.
+	observers[0].callback([{ target: {}, addedNodes: [{}] }])
+	assert.equal(cardChecks, 1)
+	assert.equal(scheduleCalls, 2)
+})
+
+test('reset confirm timer is tracked and cleared (T31bc61df)', () => {
+	const src = scriptSource()
+	const disarmReset = extractFunction(src, 'disarmReset')
+
+	const cleared = []
+	const removedClasses = new Set()
+	const resetButton = {
+		textContent: '↺ Click again to reset',
+		classList: {
+			remove(cls) {
+				removedClasses.add(cls)
+			},
+		},
+	}
+
+	// eslint-disable-next-line no-new-func
+	const state = new Function(
+		'clearTimeout',
+		'panelEl',
+		`let resetTimer = 42
+		let resetArmed = true
+		${disarmReset}
+		disarmReset()
+		const afterArmed = { resetTimer, resetArmed }
+		resetArmed = true
+		disarmReset()
+		return { afterArmed, resetTimer, resetArmed }`
+	)((id) => cleared.push(id), {
+		querySelector(sel) {
+			return sel === '#pvf-reset' ? resetButton : null
+		},
+	})
+
+	assert.deepEqual(cleared, [42], 'pending timer cleared once, not twice')
+	assert.deepEqual(state.afterArmed, { resetTimer: null, resetArmed: false })
+	assert.equal(state.resetTimer, null)
+	assert.equal(state.resetArmed, false)
+	assert.equal(resetButton.textContent, '↺ Reset to defaults')
+	assert.ok(removedClasses.has('pvf-armed'))
+
+	// Re-arming replaces the pending timer instead of stacking a second one.
+	assert.match(
+		src,
+		/if \(resetTimer\) clearTimeout\(resetTimer\)\r?\n\s*resetTimer = setTimeout\(disarmReset, 4000\)/
+	)
+})

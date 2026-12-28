@@ -25,7 +25,45 @@ function loadAutoFocusSearchLogic() {
 	return factory()
 }
 
+function loadSearchSelectors() {
+	const src = fs.readFileSync(path.join(__dirname, 'auto-focus-search.user.js'), 'utf8')
+	const startIdx = src.indexOf('const SEARCH_SELECTORS = [')
+	assert.ok(startIdx !== -1, 'SEARCH_SELECTORS declaration not found')
+	const endIdx = src.indexOf('\n    ]', startIdx)
+	assert.ok(endIdx !== -1, 'SEARCH_SELECTORS terminator not found')
+	const decl = src.slice(startIdx, endIdx + '\n    ]'.length)
+	return new Function(`${decl}; return SEARCH_SELECTORS;`)()
+}
+
 const { describeElement, isTextInputElement, isFocusable, scoreCandidate } = loadAutoFocusSearchLogic()
+
+describe('SEARCH_SELECTORS', () => {
+	test('every selector targets an input or textarea, never a button or link', () => {
+		const selectors = loadSearchSelectors()
+		assert.ok(selectors.length > 0, 'Expected at least one search selector')
+		for (const selector of selectors) {
+			for (const part of selector.split(',')) {
+				assert.match(
+					part.trim(),
+					/^(?:\[role="search"\]\s+)?(?:input|textarea)(?![a-z])/,
+					`Selector "${selector}" must be scoped to an input or textarea element`,
+				)
+			}
+		}
+	})
+
+	test('rejects non-input buttons and links that match legacy Tier 5 ids and classes', () => {
+		assert.equal(
+			isFocusable({ tagName: 'BUTTON', id: 'searchbox', className: 'search-box', tabIndex: 0 }),
+			false,
+		)
+		assert.equal(
+			isFocusable({ tagName: 'A', id: 'search-input', className: 'search-input', tabIndex: 0 }),
+			false,
+		)
+		assert.equal(scoreCandidate({ tagName: 'BUTTON', id: 'search', className: 'search' }), 0)
+	})
+})
 
 describe('describeElement', () => {
 	test('formats tag, id, name, and placeholder consistently', () => {

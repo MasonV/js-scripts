@@ -1,0 +1,8 @@
+{
+  "name": "js-scripts",
+  "private": true,
+  "description": "Monorepo of independent Tampermonkey/Greasemonkey userscripts",
+  "scripts": {
+    "test": "node --test"
+  }
+}
