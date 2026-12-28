@@ -34,14 +34,17 @@ Under **Permissions and Restrictions**, the YouTube Terms of Service state:
 >    with YouTube's robots.txt file; or (b) with YouTube's prior written
 >    permission;
 
-## Current script behaviour & items flagged for owner review
+## Owner decision & script behaviour (`Td875d3ab`, 2026-12-28)
 
-`yt-music-redirect` runs on `https://www.youtube.com/*` and redirects detected
-music videos from `www.youtube.com/watch?v=<id>` to
-`https://music.youtube.com/watch?v=<id>`.
+Owner decision: **Option A — remove the background `fetchVideoDetails()` HTML
+fallback; keep automatic redirection to YouTube Music.**
 
-| Behaviour in `yt-music-redirect.user.js` | Terms assessment & owner review flag |
+`yt-music-redirect` runs on `https://www.youtube.com/*` and
+`https://music.youtube.com/*`, redirecting detected music videos from
+`www.youtube.com/watch?v=<id>` to `https://music.youtube.com/watch?v=<id>`.
+
+| Behaviour in `yt-music-redirect.user.js` | Terms assessment & recorded decision |
 | --- | --- |
-| In-page metadata inspection (`ytInitialPlayerResponse` and rendered DOM metadata on `www.youtube.com/watch`) | Reads data already delivered to the browser tab during the user's own navigation without extra network requests. |
-| **FLAGGED FOR OWNER REVIEW:** Background HTML fetch in `fetchVideoDetails(videoId)` (`fetch('/watch?v=' + videoId, { credentials: 'omit' })`) | When SPA navigation causes `ytInitialPlayerResponse` to lag or appear stale, `fetchVideoDetails()` issues a background HTTP `fetch` for the watch page HTML and regex-extracts `category`, `channelId`, and `channelName` (from the `author` field). This background fetch-and-parse pattern risks conflicting with Clause 3 ("access the Service using any automated means (such as robots, botnets or scrapers)"). **Recommendation for owner decision:** remove the background `fetch()` fallback and instead read the live player response from `#movie_player.getPlayerResponse()` / `yt-page-data-updated` event detail (the pattern used in `ytm-data-panel`). |
-| **FLAGGED FOR OWNER REVIEW:** Unprompted automatic navigation via `window.location.replace('https://music.youtube.com/watch?v=' + videoId)` | When a watch page matches music detection or a user-allowlisted channel, `redirectToMusic()` immediately redirects the tab to YouTube Music without a per-video click. While triggered by the user opening a video with the userscript installed, owner review should confirm whether automatic unprompted redirection across YouTube properties is acceptable or whether an explicit click-to-open pill (like `ytm-desktop-handoff`) should be preferred. |
+| In-page metadata inspection (`#movie_player.getPlayerResponse()`, `yt-page-data-updated` event detail, `ytInitialPlayerResponse`) | Reads only data already delivered to the browser tab during the user's own navigation without extra network requests. |
+| Background HTML fetch in `fetchVideoDetails(videoId)` (`fetch('/watch?v=' + videoId, { credentials: 'omit' })`) | **Removed in v1.6.0 (`Td875d3ab`).** Eliminated to remove Clause 3 scraping/automated-access risk; when in-page metadata does not resolve before poll timeout, the script falls back to the manual redirect button with zero background requests. |
+| Automatic navigation via `window.location.replace('https://music.youtube.com/watch?v=' + videoId)` | **Kept by owner decision (`Td875d3ab`).** Triggered 1:1 only on a `/watch` page the user explicitly opened, navigates only to YouTube's own YouTube Music frontend, makes no background scraping requests, and respects per-channel blocklists and the one-shot skip control. |

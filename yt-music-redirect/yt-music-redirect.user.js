@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Music Redirect
 // @namespace    yt-music-redirect
-// @version      1.5.2
+// @version      1.6.0
 // @description  Automatically redirects YouTube music videos to YouTube Music, with channel redirect management on both YouTube and YouTube Music
 // @match        *://www.youtube.com/*
 // @match        *://music.youtube.com/*
@@ -547,7 +547,7 @@
 		const category = mf?.category || vd.category || null
 		const channelId = vd.channelId || mf?.externalChannelId || null
 		// Neither field means the response carries nothing usable yet; returning
-		// an object here would short-circuit polling and the HTML fallback.
+		// an object here would short-circuit polling before microformat arrives.
 		if (!category && !channelId) return null
 		return {
 			category,
@@ -558,8 +558,8 @@
 
 	/**
 	 * Combines two details sources, preferring non-null fields from primary.
-	 * The live player response often has channel data while only the initial
-	 * response (or HTML fallback) carries microformat's category.
+	 * The live player response often has channel data while yt-page-data-updated
+	 * or the initial response carries microformat's category.
 	 */
 	function mergeVideoDetails(primary, fallback) {
 		if (!primary) return fallback || null
@@ -586,26 +586,12 @@
 	}
 
 	/**
-	 * Reads one string field out of inline JSON and decodes JSON escapes.
-	 * A raw regex would leave `\u0026` literal (and stop at an escaped quote).
+	 * Extracts a playerResponse object from YouTube's yt-page-data-updated
+	 * custom event detail, if present.
 	 */
-	function parseJsonStringField(text, field) {
-		const match = text.match(new RegExp(`"${field}":"((?:[^"\\\\]|\\\\.)*)"`))
-		if (!match) return null
-		try {
-			return JSON.parse(`"${match[1]}"`)
-		} catch {
-			return match[1]
-		}
-	}
-
-	function parsePlayerResponseFromHtml(html) {
-		const text = String(html || '')
-		return {
-			category: parseJsonStringField(text, 'category'),
-			channelId: parseJsonStringField(text, 'channelId'),
-			channelName: parseJsonStringField(text, 'author'),
-		}
+	function extractPlayerResponseFromPageData(detail) {
+		if (!detail || typeof detail !== 'object') return null
+		return detail.pageData?.playerResponse || detail.playerResponse || null
 	}
 
 	/**
@@ -625,10 +611,15 @@
 	//  VIDEO DETECTION
 	// ═══════════════════════════════════════════════════════════════════
 
+	// Latest playerResponse delivered by YouTube's yt-page-data-updated event.
+	// Guarded by expectedVideoId inside extractVideoDetailsFromPlayerResponse().
+	let pageDataPlayerResponse = null
+
 	/**
-	 * Reads video details from YouTube's live player element or embedded
-	 * player response. Returns details only when the response matches the
-	 * requested video ID (guards against stale data during SPA navigation).
+	 * Reads video details from YouTube's live player element, yt-page-data-updated
+	 * event payload, or embedded initial player response. Returns details only
+	 * when the response matches the requested video ID (guards against stale data
+	 * during SPA navigation). Never issues background HTTP fetches.
 	 */
 	function getVideoDetails(videoId) {
 		// unsafeWindow needed because GM_xmlhttpRequest grant puts us in sandbox
@@ -636,30 +627,19 @@
 		const movieResp = pageDoc.getElementById('movie_player')?.getPlayerResponse?.()
 		const ytmResp = pageDoc.querySelector('ytmusic-player')?.playerApi?.getPlayerResponse?.()
 		// Merge instead of short-circuiting: live responses may lack microformat
-		// (category) while ytInitialPlayerResponse has it for the same video.
+		// (category) while yt-page-data-updated or ytInitialPlayerResponse has it.
 		const liveDetails = mergeVideoDetails(
 			extractVideoDetailsFromPlayerResponse(movieResp, videoId),
 			extractVideoDetailsFromPlayerResponse(ytmResp, videoId)
 		)
-		return mergeVideoDetails(
+		const withEvent = mergeVideoDetails(
 			liveDetails,
+			extractVideoDetailsFromPlayerResponse(pageDataPlayerResponse, videoId)
+		)
+		return mergeVideoDetails(
+			withEvent,
 			extractVideoDetailsFromPlayerResponse(unsafeWindow.ytInitialPlayerResponse, videoId)
 		)
-	}
-
-	/**
-	 * Fallback: fetches the watch page HTML and extracts video details.
-	 * Used when ytInitialPlayerResponse is stale after SPA navigation.
-	 */
-	async function fetchVideoDetails(videoId) {
-		try {
-			const resp = await fetch(`/watch?v=${videoId}`, { credentials: 'omit' })
-			const html = await resp.text()
-			return parsePlayerResponseFromHtml(html)
-		} catch (e) {
-			warn('Failed to fetch video details:', e)
-			return { category: null, channelId: null, channelName: null }
-		}
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -670,6 +650,9 @@
 	const checked = new Set()
 	let pollTimer = null
 	let activePollVideoId = null
+	// Tracks a video that timed out to the manual button without full metadata,
+	// so a late yt-page-data-updated event can still complete the evaluation.
+	let fallbackVideoId = null
 	// Remembers the video that consumed the one-use skip token so re-evaluating
 	// the same video (e.g. yt-navigate-finish) skips instead of bouncing back.
 	let skippedVideoId = null
@@ -754,9 +737,10 @@
 	}
 
 	/**
-	 * Polls player response until it reflects the current video.
-	 * Falls back to a page fetch if polling times out — this covers SPA
-	 * navigations where YouTube doesn't update the global.
+	 * Polls in-page player responses until they reflect the current video.
+	 * If metadata never becomes complete before timeout, falls back to the
+	 * manual redirect button with whatever partial details are available (no
+	 * background page fetch).
 	 */
 	function pollForDetails(videoId, remaining) {
 		if (activePollVideoId !== videoId || getVideoId() !== videoId) return
@@ -765,20 +749,21 @@
 		const channelInList = Boolean(details?.channelId && isChannelInList(details.channelId))
 		const channelBlocked = Boolean(details?.channelId && isChannelBlocked(details.channelId))
 		// A response without a category is not final: microformat may still be
-		// attached on a later poll, and the HTML fallback can supply it at timeout.
+		// attached on a later poll or via yt-page-data-updated.
 		if (hasUsableVideoDetails(details, { channelInList, channelBlocked })) {
+			activePollVideoId = null
+			fallbackVideoId = null
 			checked.add(videoId)
 			processVideoDetails(videoId, details)
 			return
 		}
 
 		if (remaining <= 0) {
-			log(`Player response stale for ${videoId}, fetching page as fallback`)
-			fetchVideoDetails(videoId).then((fetched) => {
-				if (activePollVideoId !== videoId || getVideoId() !== videoId) return
-				checked.add(videoId)
-				processVideoDetails(videoId, mergeVideoDetails(details, fetched))
-			})
+			log(`Player response incomplete for ${videoId}, falling back to manual button`)
+			activePollVideoId = null
+			fallbackVideoId = videoId
+			checked.add(videoId)
+			processVideoDetails(videoId, details || { category: null, channelId: null, channelName: null })
 			return
 		}
 
@@ -1627,17 +1612,46 @@
 			handleWatch()
 		}
 
+		// Capture fresh playerResponse payloads delivered by YouTube's SPA
+		// data-update event so we never need a background HTML fetch.
+		document.addEventListener('yt-page-data-updated', (e) => {
+			const resp = extractPlayerResponseFromPageData(e?.detail)
+			if (resp) pageDataPlayerResponse = resp
+			if (window.location.pathname !== '/watch') return
+			const videoId = getVideoId()
+			if (!videoId) return
+			if (activePollVideoId === videoId) {
+				if (pollTimer) {
+					clearTimeout(pollTimer)
+					pollTimer = null
+				}
+				pollForDetails(videoId, MAX_POLL_ATTEMPTS)
+			} else if (fallbackVideoId === videoId) {
+				const details = getVideoDetails(videoId)
+				const channelInList = Boolean(details?.channelId && isChannelInList(details.channelId))
+				const channelBlocked = Boolean(details?.channelId && isChannelBlocked(details.channelId))
+				if (hasUsableVideoDetails(details, { channelInList, channelBlocked })) {
+					fallbackVideoId = null
+					processVideoDetails(videoId, details)
+				}
+			}
+		})
+
 		// YouTube SPA navigation — fired after client-side route changes
 		document.addEventListener('yt-navigate-finish', () => {
 			// Always clear stale UI first: /watch -> /watch transitions otherwise
 			// leave the previous video's button and dropdown mounted.
 			removeRedirectButton()
 			cancelPoll()
+			fallbackVideoId = null
 			// Clear cache so returning to the same video recreates the dropdown
 			checked.clear()
 			// The skip-once exemption belongs only to the video the URL stays on.
 			const videoId = window.location.pathname === '/watch' ? getVideoId() : null
 			skippedVideoId = retainSkippedVideoId(skippedVideoId, videoId)
+			if (!videoId || pageDataPlayerResponse?.videoDetails?.videoId !== videoId) {
+				pageDataPlayerResponse = null
+			}
 			if (window.location.pathname === '/watch') {
 				handleWatch()
 			}

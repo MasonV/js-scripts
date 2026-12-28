@@ -34,7 +34,7 @@ function loadYtMusicRedirectLogic() {
 			mergeVideoDetails,
 			hasUsableVideoDetails,
 			isMusicFromPlayerResponse,
-			parsePlayerResponseFromHtml,
+			extractPlayerResponseFromPageData,
 			decideRedirectAction,
 		};
 	`)
@@ -55,7 +55,7 @@ const {
 	mergeVideoDetails,
 	hasUsableVideoDetails,
 	isMusicFromPlayerResponse,
-	parsePlayerResponseFromHtml,
+	extractPlayerResponseFromPageData,
 	decideRedirectAction,
 } = loadYtMusicRedirectLogic()
 
@@ -174,45 +174,18 @@ describe('decideRedirectAction', () => {
 	})
 })
 
-describe('parsePlayerResponseFromHtml', () => {	test('parses category, channelId, and author from watch page HTML', () => {
-		const html = '<script>var ytInitialPlayerResponse = {"videoDetails":{"channelId":"UC123","author":"Synth Artist"},"microformat":{"playerMicroformatRenderer":{"category":"Music"}}};</script>'
-		assert.deepEqual(parsePlayerResponseFromHtml(html), {
-			category: 'Music',
-			channelId: 'UC123',
-			channelName: 'Synth Artist',
-		})
+describe('extractPlayerResponseFromPageData', () => {
+	test('extracts playerResponse from yt-page-data-updated detail', () => {
+		const pr = { videoDetails: { videoId: 'vid1', channelId: 'UC1' } }
+		assert.equal(extractPlayerResponseFromPageData({ pageData: { playerResponse: pr } }), pr)
+		assert.equal(extractPlayerResponseFromPageData({ playerResponse: pr }), pr)
+		assert.equal(extractPlayerResponseFromPageData({ pageData: {} }), null)
+		assert.equal(extractPlayerResponseFromPageData(null), null)
 	})
 
-	test('returns nulls when fields are absent', () => {
-		assert.deepEqual(parsePlayerResponseFromHtml('<html></html>'), {
-			category: null,
-			channelId: null,
-			channelName: null,
-		})
-		assert.deepEqual(parsePlayerResponseFromHtml(null), {
-			category: null,
-			channelId: null,
-			channelName: null,
-		})
-	})
-
-	test('decodes JSON string escapes in category and author', () => {
-		const html =
-			'<script>{"videoDetails":{"channelId":"UC1","author":"Florence \\u0026 The Machine"},"microformat":{"playerMicroformatRenderer":{"category":"Music \\u0026 Lyrics"}}}</script>'
-		assert.deepEqual(parsePlayerResponseFromHtml(html), {
-			category: 'Music & Lyrics',
-			channelId: 'UC1',
-			channelName: 'Florence & The Machine',
-		})
-	})
-
-	test('does not truncate at escaped quotes', () => {
-		const html = '<script>{"videoDetails":{"channelId":"UC2","author":"Say \\"Hi\\"","category":"Gaming"}}</script>'
-		assert.deepEqual(parsePlayerResponseFromHtml(html), {
-			category: 'Gaming',
-			channelId: 'UC2',
-			channelName: 'Say "Hi"',
-		})
+	test('script makes no background fetch calls to YouTube (Td875d3ab)', () => {
+		const src = fs.readFileSync(path.join(__dirname, 'yt-music-redirect.user.js'), 'utf8')
+		assert.equal(/\bfetch\s*\(/.test(src), false)
 	})
 })
 
