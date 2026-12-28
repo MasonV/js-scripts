@@ -148,6 +148,84 @@ test('checkGrants accepts a complete set of used grants', () => {
   )
 })
 
+test('checkGrants reports any GM_* API used without its grant', () => {
+  assert.deepEqual(checkGrants([], 'GM_setValue("k", 1);'), [
+    'GM_setValue is used in script body but missing // @grant GM_setValue',
+  ])
+
+  assert.deepEqual(
+    checkGrants(['GM_getValue'], 'if (typeof GM_getValue === "function") GM_setValue("k", 1);'),
+    ['GM_setValue is used in script body but missing // @grant GM_setValue'],
+  )
+
+  for (const api of [
+    'GM_deleteValue',
+    'GM_listValues',
+    'GM_setClipboard',
+    'GM_notification',
+    'GM_download',
+    'GM_addValueChangeListener',
+    'GM_removeValueChangeListener',
+    'GM_getResourceText',
+    'GM_getResourceURL',
+    'GM_getTab',
+    'GM_saveTab',
+    'GM_getTabs',
+    'GM_unregisterMenuCommand',
+  ]) {
+    assert.deepEqual(checkGrants([], `void ${api};`), [
+      `${api} is used in script body but missing // @grant ${api}`,
+    ])
+  }
+})
+
+test('checkGrants does not require a grant for GM_info', () => {
+  assert.deepEqual(checkGrants([], 'const v = GM_info.script.version;'), [])
+})
+
+test('checkGrants ignores GM_* names that appear only inside strings and regexes', () => {
+  const body = [
+    "const a = 'GM_setValue';",
+    'const b = "GM_getValue";',
+    'const c = `GM_deleteValue`;',
+    'const d = /GM_setClipboard/;',
+    'const e = "escaped \\" GM_notification";',
+  ].join('\n')
+
+  assert.deepEqual(checkGrants([], body), [])
+})
+
+test('checkGrants does not count a grant that appears only inside a string as used', () => {
+  assert.deepEqual(checkGrants(['GM_addStyle'], 'const name = "GM_addStyle";'), [
+    '@grant GM_addStyle is never used',
+  ])
+})
+
+test('checkGrants scans code inside template expressions', () => {
+  const body = 'const s = `a ${ { v: `b ${GM_setValue("k", 1)}` } } ${ /* GM_getValue */ x } c`;'
+
+  assert.deepEqual(checkGrants([], body), [
+    'GM_setValue is used in script body but missing // @grant GM_setValue',
+  ])
+})
+
+test('checkGrants reports each missing API once in order of first use', () => {
+  const body = 'GM_setValue("k", 1); GM_getValue("k"); GM_setValue("k", 2); unsafeWindow.foo = 1;'
+
+  assert.deepEqual(checkGrants([], body), [
+    'GM_setValue is used in script body but missing // @grant GM_setValue',
+    'GM_getValue is used in script body but missing // @grant GM_getValue',
+    'unsafeWindow is used in script body but missing // @grant unsafeWindow',
+  ])
+})
+
+test('checkGrants ignores GM_-prefixed identifiers that are not GM APIs', () => {
+  assert.deepEqual(
+    checkGrants([], 'const GM_setValue2 = 1; const $GM_getValue = 2; const myGM_addStyle = 3;'),
+    [],
+  )
+})
+
 // ═══════════════════════════════════════════════════════════════════
 //  TEMPLATE PURE FUNCTIONS
 // ═══════════════════════════════════════════════════════════════════

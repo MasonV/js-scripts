@@ -159,7 +159,7 @@ Before publishing a userscript change, run:
 node tools/check-metadata.mjs
 ```
 
-This validates `.user.js` / `.meta.js` pairs — matching metadata, correct update/download URLs, a wired-up update check, no unused `@grant`s, and no drift in the generated update-check block — while skipping archives, diagnostics, and local dev resources.
+This validates `.user.js` / `.meta.js` pairs — matching metadata, correct update/download URLs, a wired-up update check, no unused `@grant`s, no missing `@grant`s for any `GM_*` API (other than `GM_info`) or `unsafeWindow`, and no drift in the generated update-check block — while skipping archives, diagnostics, and local dev resources.
 
 ## Adding a New Script
 
