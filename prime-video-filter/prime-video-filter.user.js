@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prime Video Filter
 // @namespace    prime-video-filter
-// @version      0.2.6
+// @version      0.2.7
 // @description  Hide Prime Video titles you can't watch with Prime, titles you've already watched, and titles below an IMDb rating you choose
 // @match        https://www.primevideo.com/*
 // @match        https://www.amazon.com/gp/video/*
@@ -249,6 +249,25 @@
 		return m ? m[1] : null
 	}
 
+	// A detail page is the only response that can say whether a title has an
+	// IMDb rating. Amazon answers background fetches with HTTP 200 robot
+	// checks and sign-in pages instead; caching those as unrated would hide
+	// every title and keep feeding the challenge. Returns 'captcha' for the
+	// robot check, 'signin' for the sign-in redirect, or 'detail' otherwise.
+	function classifyRatingPage(finalUrl, html) {
+		// Only the path is checked: a detail page's query string could
+		// legitimately mention a sign-in URL without being one.
+		const path = String(finalUrl || '').split(/[?#]/, 1)[0]
+		if (/\/errors\/validatecaptcha\b/i.test(path)) return 'captcha'
+		if (/\/ap\/signin\b/i.test(path)) return 'signin'
+
+		const text = String(html || '')
+		if (/\/errors\/validatecaptcha\b/i.test(text)) return 'captcha'
+		if (/api-services-support@amazon\.com/i.test(text)) return 'captcha'
+		if (/\bcaptchacharacters\b/i.test(text)) return 'captcha'
+		return 'detail'
+	}
+
 	function formatRating(n) {
 		return Number(n).toFixed(1)
 	}
@@ -316,14 +335,20 @@
 				consecutiveFailures,
 				haltedReason,
 				justHalted: false,
+				immediate: false,
 				delayMs: 0,
 			}
 		}
 		const nextFailures = Math.max(0, Math.floor(Number(consecutiveFailures) || 0)) + 1
 		const retryAfterMs =
 			error && typeof error.retryAfterMs === 'number' ? error.retryAfterMs : 0
-		const delayMs = computeRatingBackoffMs(baseGapMs, nextFailures, retryAfterMs, maxBackoffMs)
-		const justHalted = nextFailures >= maxFailures
+		// A bot challenge or sign-in page halts on the first hit: repeating
+		// the fetch only escalates the challenge.
+		const immediate = Boolean(error && error.haltImmediately)
+		const delayMs = immediate
+			? 0
+			: computeRatingBackoffMs(baseGapMs, nextFailures, retryAfterMs, maxBackoffMs)
+		const justHalted = immediate || nextFailures >= maxFailures
 		const nextHaltedReason = justHalted
 			? (error && error.message) || 'request failed'
 			: null
@@ -332,6 +357,7 @@
 			consecutiveFailures: nextFailures,
 			haltedReason: nextHaltedReason,
 			justHalted,
+			immediate,
 			delayMs,
 		}
 	}
@@ -460,6 +486,7 @@
 	let ratingCacheDirty = false
 	let consecutiveRatingFailures = 0
 	let ratingHaltedReason = null
+	let ratingHaltImmediate = false
 	let ratingFetchTimestamps = []
 	let ratingBackoffUntil = 0
 	let ratingPumpTimer = null
@@ -588,13 +615,16 @@
 					)
 					if (outcome.justHalted) {
 						ratingHaltedReason = outcome.haltedReason
+						ratingHaltImmediate = outcome.immediate
 						ratingQueue.length = 0
 						if (ratingPumpTimer) {
 							clearTimeout(ratingPumpTimer)
 							ratingPumpTimer = null
 						}
 						console.error(
-							`${LOG_PREFIX} Halting rating lookups after ${consecutiveRatingFailures} consecutive failures: ${ratingHaltedReason}`
+							outcome.immediate
+								? `${LOG_PREFIX} Halting rating lookups immediately: ${ratingHaltedReason}`
+								: `${LOG_PREFIX} Halting rating lookups after ${consecutiveRatingFailures} consecutive failures: ${ratingHaltedReason}`
 						)
 					}
 					scheduleApply()
@@ -622,7 +652,20 @@
 		}
 		// Searched as text, not parsed: building a DOM for a whole detail page
 		// blocked the main thread for every title looked up.
-		const rating = findImdbRatingInHtml(await res.text())
+		const html = await res.text()
+		const page = classifyRatingPage(res.url, html)
+		if (page !== 'detail') {
+			// HTTP 200 interstitials carry no rating: never cache them as
+			// unrated, and halt the queue instead of retrying into the block.
+			const err = new Error(
+				page === 'signin'
+					? 'Amazon sign-in page'
+					: 'Amazon robot check (CAPTCHA) page'
+			)
+			err.haltImmediately = true
+			throw err
+		}
+		const rating = findImdbRatingInHtml(html)
 
 		loadRatingCache()[key] = { r: rating, t: Date.now() }
 		saveRatingCacheSoon()
@@ -1042,7 +1085,9 @@
 		text += '.'
 		if (c.ratingPending) text += ` Looking up ${c.ratingPending} IMDb ratings as you scroll.`
 		if (settings.hideLowRated && ratingHaltedReason) {
-			text += ` Rating lookups halted after ${RATING_MAX_CONSECUTIVE_FAILURES} consecutive errors (${ratingHaltedReason}).`
+			text += ratingHaltImmediate
+				? ` Rating lookups halted: ${ratingHaltedReason} returned instead of the title page.`
+				: ` Rating lookups halted after ${RATING_MAX_CONSECUTIVE_FAILURES} consecutive errors (${ratingHaltedReason}).`
 		}
 		if (settings.hideNotIncluded && c.entitlementUnknown) {
 			text += ` ${c.entitlementUnknown} couldn’t be checked for Prime, so they stay.`
