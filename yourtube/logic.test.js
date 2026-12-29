@@ -199,7 +199,34 @@ describe('structuredCloneCompat', () => {
 describe('classifyStateText and detectStateFromText', () => {
 	// Lightweight mock tile helper that simulates tile.querySelectorAll(STATE_BADGE_SELECTORS)
 	// while keeping title/channel elements separate unless nested inside a container.
-	function makeMockTile({ title = '', channel = '', badges = [], nestedTitleInOverlay = false } = {}) {
+	function makeOverlayContainer({ title = '', badges = [] } = {}) {
+		const badgeText = badges.join(' ')
+		const fullText = `${title} ${badgeText}`.trim()
+		return {
+			textContent: fullText,
+			matches: () => false,
+			closest: () => null,
+			querySelectorAll: () => [],
+			cloneNode: () => {
+				const clone = {
+					textContent: fullText,
+					querySelectorAll: (sel) =>
+						title && sel.includes('#video-title')
+							? [
+									{
+										remove() {
+											clone.textContent = badgeText
+										},
+									},
+								]
+							: [],
+				}
+				return clone
+			},
+		}
+	}
+
+	function makeMockTile({ title = '', channel = '', badges = [], overlay = null } = {}) {
 		const badgeNodes = badges.map((b) => {
 			if (typeof b === 'string') {
 				return {
@@ -215,24 +242,7 @@ describe('classifyStateText and detectStateFromText', () => {
 			}
 		})
 
-		if (nestedTitleInOverlay && title) {
-			badgeNodes.push({
-				textContent: `${title} ${badges.join(' ')}`,
-				matches: () => false,
-				closest: () => null,
-				querySelectorAll: () => [],
-				cloneNode: () => ({
-					textContent: `${title} ${badges.join(' ')}`,
-					querySelectorAll: () => [
-						{
-							remove() {
-								this._removed = true
-							},
-						},
-					],
-				}),
-			})
-		}
+		if (overlay) badgeNodes.push(makeOverlayContainer(overlay))
 
 		return {
 			// Full tile textContent includes title + channel + badges, just like a real DOM tile
@@ -343,6 +353,29 @@ describe('classifyStateText and detectStateFromText', () => {
 		assert.equal(detectStateFromText(pastStreamTile), null)
 		assert.equal(classifyStateText('Streamed live 3 hours ago'), null)
 	})
+
+	test('strips title text nested inside an overlay container before classifying', () => {
+		const titlePremiere = makeMockTile({
+			title: 'Adobe Premiere Pro Tutorial',
+			channel: 'Editing 101',
+			overlay: { title: 'Adobe Premiere Pro Tutorial', badges: ['14K views', '2 hours ago'] },
+		})
+		assert.equal(detectStateFromText(titlePremiere), null)
+
+		const titleLiveWithShortsBadge = makeMockTile({
+			title: 'Live Concert at Red Rocks',
+			channel: 'Indie Sessions',
+			overlay: { title: 'Live Concert at Red Rocks', badges: ['SHORTS'] },
+		})
+		assert.equal(detectStateFromText(titleLiveWithShortsBadge), 'short')
+
+		const excludedCandidate = makeMockTile({
+			title: 'Normal Video',
+			channel: 'Creator',
+			badges: [{ text: 'LIVE', isExcluded: true }],
+		})
+		assert.equal(detectStateFromText(excludedCandidate), null)
+	})
 })
 
 describe('validateDurationPair', () => {
@@ -377,5 +410,284 @@ describe('validateDurationPair', () => {
 		assert.equal(badShorter.rangeError, false)
 		assert.equal(badShorter.shorter.status, 'error')
 		assert.equal(badShorter.longer.status, 'valid')
+	})
+})
+
+function createMockDocument() {
+	function attrValue(el, name) {
+		if (name === 'id') return el.id || null
+		if (name === 'type') return el.type || el.attributes.type || null
+		return Object.prototype.hasOwnProperty.call(el.attributes, name) ? el.attributes[name] : null
+	}
+
+	function matchesSimple(el, rawSelector) {
+		let rest = rawSelector.trim()
+		if (!rest) return false
+		const tagMatch = rest.match(/^([a-zA-Z][\w-]*)/)
+		if (tagMatch) {
+			if (el.tagName !== tagMatch[1].toUpperCase()) return false
+			rest = rest.slice(tagMatch[0].length)
+		}
+		const idMatch = rest.match(/#([\w-]+)/)
+		if (idMatch) {
+			if (el.id !== idMatch[1]) return false
+			rest = rest.replace(idMatch[0], '')
+		}
+		for (const m of rest.matchAll(/\.([\w-]+)/g)) {
+			if (!el.classList.contains(m[1])) return false
+		}
+		for (const m of rest.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
+			const actual = attrValue(el, m[1])
+			if (m[2] === undefined ? actual == null : actual !== m[2]) return false
+		}
+		return true
+	}
+
+	function matches(el, selector) {
+		return selector.split(',').some((part) => matchesSimple(el, part))
+	}
+
+	function makeElement(tagName) {
+		const el = {
+			tagName: tagName.toUpperCase(),
+			id: '',
+			className: '',
+			type: '',
+			value: '',
+			textContent: '',
+			placeholder: '',
+			spellcheck: false,
+			attributes: {},
+			children: [],
+			parentNode: null,
+			listeners: {},
+			setAttribute(name, value) {
+				const str = String(value)
+				this.attributes[name] = str
+				if (name === 'id') this.id = str
+				if (name === 'type') this.type = str
+			},
+			getAttribute(name) {
+				return attrValue(this, name)
+			},
+			appendChild(child) {
+				child.parentNode = this
+				this.children.push(child)
+				return child
+			},
+			remove() {
+				if (!this.parentNode) return
+				const idx = this.parentNode.children.indexOf(this)
+				if (idx !== -1) this.parentNode.children.splice(idx, 1)
+				this.parentNode = null
+			},
+			addEventListener(type, fn) {
+				if (!this.listeners[type]) this.listeners[type] = []
+				this.listeners[type].push(fn)
+			},
+			removeEventListener(type, fn) {
+				this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn)
+			},
+			dispatchEvent(event) {
+				for (const fn of [...(this.listeners[event.type] || [])]) fn(event)
+			},
+			querySelectorAll(selector) {
+				const found = []
+				const visit = (node) => {
+					for (const child of node.children) {
+						if (matches(child, selector)) found.push(child)
+						visit(child)
+					}
+				}
+				visit(this)
+				return found
+			},
+			querySelector(selector) {
+				return this.querySelectorAll(selector)[0] || null
+			},
+		}
+		el.classList = {
+			add(...names) {
+				const set = new Set(el.className.split(/\s+/).filter(Boolean))
+				names.forEach((n) => set.add(n))
+				el.className = [...set].join(' ')
+			},
+			remove(...names) {
+				el.className = el.className
+					.split(/\s+/)
+					.filter((n) => n && !names.includes(n))
+					.join(' ')
+			},
+			contains(name) {
+				return el.className.split(/\s+/).includes(name)
+			},
+			toggle(name, force) {
+				const on = force === undefined ? !this.contains(name) : Boolean(force)
+				if (on) this.add(name)
+				else this.remove(name)
+				return on
+			},
+		}
+		return el
+	}
+
+	let documentElement = makeElement('html')
+	const docListeners = {}
+	const document = {
+		get documentElement() {
+			return documentElement
+		},
+		set documentElement(value) {
+			documentElement = value
+		},
+		createElement: makeElement,
+		getElementById(id) {
+			if (!documentElement) return null
+			return documentElement.querySelector(`#${id}`)
+		},
+		querySelectorAll(selector) {
+			if (!documentElement) return []
+			return documentElement.querySelectorAll(selector)
+		},
+		querySelector(selector) {
+			if (!documentElement) return null
+			return documentElement.querySelector(selector)
+		},
+		addEventListener(type, fn) {
+			if (!docListeners[type]) docListeners[type] = []
+			docListeners[type].push(fn)
+		},
+		removeEventListener(type, fn) {
+			docListeners[type] = (docListeners[type] || []).filter((f) => f !== fn)
+		},
+	}
+
+	return { document, createElement: makeElement }
+}
+
+function createSettingsUiHarness() {
+	const dom = createMockDocument()
+	const storage = new Map()
+	const localStorage = {
+		getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+		setItem: (key, value) => storage.set(key, String(value)),
+		removeItem: (key) => storage.delete(key),
+	}
+
+	class MockEvent {
+		constructor(type) {
+			this.type = type
+		}
+	}
+
+	const src = fs.readFileSync(path.join(__dirname, 'yourtube.user.js'), 'utf8')
+	const start = src.indexOf('const SettingsUI = (() => {')
+	const endToken = '\n\t})()'
+	const end = src.indexOf(endToken, start)
+	assert.ok(start !== -1 && end !== -1, 'SettingsUI section not found')
+	const settingsUiSlice = src.slice(start, end + endToken.length)
+
+	const defaults = {
+		duration: {
+			shorterThan: null,
+			longerThan: null,
+			hideShorts: false,
+			hideLive: false,
+			hidePremieres: false,
+		},
+	}
+
+	const factory = new Function(
+		'document',
+		'localStorage',
+		'Event',
+		'makeLogger',
+		'addStyle',
+		'structuredCloneCompat',
+		'parseDuration',
+		'formatDuration',
+		'validateDurationPair',
+		'getSettings',
+		'saveSettings',
+		'DurationFilter',
+		`"use strict";\n${settingsUiSlice}\nreturn SettingsUI;`,
+	)
+
+	const ui = factory(
+		dom.document,
+		localStorage,
+		MockEvent,
+		() => ({ log() {}, warn() {}, error() {} }),
+		() => {},
+		structuredCloneCompat,
+		parseDuration,
+		formatDuration,
+		validateDurationPair,
+		() => structuredCloneCompat(defaults),
+		() => {},
+		{ applyFilter() {} },
+	)
+
+	return { ui, document: dom.document, createElement: dom.createElement }
+}
+
+describe('SettingsUI mount lifecycle', () => {
+	test('openPanel remounts a pruned overlay and panel instead of crashing', () => {
+		const { ui, document } = createSettingsUiHarness()
+		ui.openPanel()
+		assert.ok(document.getElementById('yourtube-settings-overlay'))
+		assert.ok(document.getElementById('yourtube-settings-panel'))
+
+		// Closed + pruned: the old openPanel dereferenced null.classList and threw.
+		ui.closePanel()
+		document.getElementById('yourtube-settings-overlay').remove()
+		document.getElementById('yourtube-settings-panel').remove()
+		assert.doesNotThrow(() => ui.openPanel())
+		assert.ok(document.getElementById('yourtube-settings-overlay').classList.contains('yourtube-open'))
+		assert.ok(document.getElementById('yourtube-settings-panel').classList.contains('yourtube-open'))
+
+		// Open + pruned: the old openPanel returned early on stale panelOpen and stayed unmounted.
+		document.getElementById('yourtube-settings-overlay').remove()
+		document.getElementById('yourtube-settings-panel').remove()
+		assert.doesNotThrow(() => ui.openPanel())
+		const overlay = document.getElementById('yourtube-settings-overlay')
+		const panel = document.getElementById('yourtube-settings-panel')
+		assert.ok(overlay && panel)
+		assert.ok(overlay.classList.contains('yourtube-open'))
+		assert.ok(panel.classList.contains('yourtube-open'))
+	})
+
+	test('openPanel returns cleanly when the document root is unavailable', () => {
+		const { ui, document } = createSettingsUiHarness()
+		document.documentElement = null
+		assert.doesNotThrow(() => ui.openPanel())
+	})
+
+	test('buildPanel replaces stale overlay and panel nodes without duplicating them', () => {
+		const { ui, document, createElement } = createSettingsUiHarness()
+		ui.ensureMounted()
+		assert.equal(document.querySelectorAll('#yourtube-settings-overlay').length, 1)
+		assert.equal(document.querySelectorAll('#yourtube-settings-panel').length, 1)
+
+		// Panel pruned but overlay left behind: rebuilding appends only one overlay.
+		document.getElementById('yourtube-settings-panel').remove()
+		ui.ensureMounted()
+		assert.equal(document.querySelectorAll('#yourtube-settings-overlay').length, 1)
+		assert.equal(document.querySelectorAll('#yourtube-settings-panel').length, 1)
+
+		// Overlay pruned but panel left behind: ensureMounted still rebuilds cleanly.
+		document.getElementById('yourtube-settings-overlay').remove()
+		ui.ensureMounted()
+		assert.equal(document.querySelectorAll('#yourtube-settings-overlay').length, 1)
+		assert.equal(document.querySelectorAll('#yourtube-settings-panel').length, 1)
+
+		// Stale duplicates already in the DOM are swept on rebuild.
+		const staleOverlay = createElement('div')
+		staleOverlay.id = 'yourtube-settings-overlay'
+		document.documentElement.appendChild(staleOverlay)
+		document.querySelectorAll('#yourtube-settings-panel').forEach((el) => el.remove())
+		ui.ensureMounted()
+		assert.equal(document.querySelectorAll('#yourtube-settings-overlay').length, 1)
+		assert.equal(document.querySelectorAll('#yourtube-settings-panel').length, 1)
 	})
 })
