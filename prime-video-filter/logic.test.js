@@ -79,6 +79,7 @@ test('classifyEntitlement: included wins over paid upsells', () => {
 	assert.equal(L.classifyEntitlement('Included with Prime'), 'included')
 	assert.equal(L.classifyEntitlement('Included with your Amazon Prime membership'), 'included')
 	assert.equal(L.classifyEntitlement('Included with Prime | Buy 4K $19.99'), 'included')
+	assert.equal(L.classifyEntitlement('Included with Prime | Buy 4K £19.99'), 'included')
 	assert.equal(L.classifyEntitlement('Watch with Prime'), 'included')
 })
 
@@ -101,6 +102,14 @@ test('classifyEntitlement: non-dollar storefront prices are paid', () => {
 	assert.equal(L.classifyEntitlement('Buy GBP 7.99'), 'paid')
 	assert.equal(L.classifyEntitlement('Rent kr 49'), 'paid')
 	assert.equal(L.classifyEntitlement('Rent 3,49'), 'paid')
+	assert.equal(L.classifyEntitlement('Rent 2,99 €'), 'paid')
+	assert.equal(L.classifyEntitlement('Buy EUR 9,99'), 'paid')
+	assert.equal(L.classifyEntitlement('Available to buy €9.99'), 'paid')
+})
+
+test('classifyEntitlement: rent/buy without a price stays unknown', () => {
+	assert.equal(L.classifyEntitlement('Rent HD'), null)
+	assert.equal(L.classifyEntitlement('Buy 4K'), null)
 })
 
 test('classifyEntitlement: titles alone are not labels', () => {
