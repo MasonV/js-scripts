@@ -494,3 +494,125 @@ test('revealAllKeys clears isRevealing before refreshing Redeem Next so the rate
         { ids: ['fac-reveal-btn', 'fac-redeem-btn'], enabled: false },
     ])
 })
+
+test('collectRedeemUrls falls back to revealed Steam keys when no Redeem buttons exist', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'fanatical-autoclaim.user.js'), 'utf8')
+    const match = src.match(/function collectRedeemUrls\(\)\s*\{[\s\S]*?\n    \}/)
+    assert.ok(match, 'collectRedeemUrls not found')
+
+    // eslint-disable-next-line no-new-func
+    const makeCollect = new Function(
+        'findButtonsByText',
+        'findSteamKeys',
+        'steamRedeemUrl',
+        'getGameName',
+        `${match[0]}
+        return collectRedeemUrls
+        `,
+    )
+
+    const fromKeysOnly = makeCollect(
+        () => [],
+        () => [
+            { key: 'AAAAA-BBBBB-CCCCC', element: 'el-a' },
+            { key: 'DDDDD-EEEEE-FFFFF', element: 'el-b' },
+        ],
+        key => `steam://registerkey/${key}`,
+        el => (el === 'el-a' ? 'Game A' : 'Game B'),
+    )()
+
+    assert.deepEqual(fromKeysOnly, [
+        { url: 'steam://registerkey/AAAAA-BBBBB-CCCCC', name: 'Game A' },
+        { url: 'steam://registerkey/DDDDD-EEEEE-FFFFF', name: 'Game B' },
+    ])
+
+    const fromButtons = makeCollect(
+        () => [{ href: 'steam://registerkey/AAAAA-BBBBB-CCCCC' }],
+        () => [{ key: 'DDDDD-EEEEE-FFFFF', element: 'el-b' }],
+        key => `steam://registerkey/${key}`,
+        () => 'From Button',
+    )()
+
+    assert.deepEqual(fromButtons, [
+        { url: 'steam://registerkey/AAAAA-BBBBB-CCCCC', name: 'From Button' },
+    ])
+})
+
+test('createPanel clamps revealDelayMs and writes the clamped value back to the delay input', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'fanatical-autoclaim.user.js'), 'utf8')
+    const createMatch = src.match(/function createPanel\(\)\s*\{[\s\S]*?\n    \}/)
+    assert.ok(createMatch, 'createPanel not found')
+
+    const changeHandlers = []
+    const fakeInput = {
+        value: '',
+        min: '',
+        max: '',
+        addEventListener(type, fn) {
+            if (type === 'change') changeHandlers.push(fn)
+        },
+    }
+    const makeEl = () => ({
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        addEventListener() {},
+        appendChild(child) {
+            this.children.push(child)
+        },
+        querySelector(selector) {
+            return selector === 'input' ? fakeInput : null
+        },
+    })
+
+    // eslint-disable-next-line no-new-func
+    const runCreate = new Function(
+        'buildPanelShell',
+        'teardownPanel',
+        'revealAllKeys',
+        'redeemNextOnSteam',
+        'createDelayInput',
+        'clampRevealDelay',
+        'createStatusLine',
+        'document',
+        'DEFAULT_REVEAL_DELAY_MS',
+        'MIN_REVEAL_DELAY_MS',
+        'MAX_REVEAL_DELAY_MS',
+        `
+        let revealBtn = null
+        let redeemBtn = null
+        let paceEl = null
+        let revealDelayMs = 2500
+        ${createMatch[0]}
+        createPanel()
+        return { getDelay: () => revealDelayMs }
+        `,
+    )
+
+    const state = runCreate(
+        () => makeEl(),
+        () => {},
+        () => {},
+        () => {},
+        () => makeEl(),
+        v => Math.min(60000, Math.max(500, Math.floor(Number(v) || 500))),
+        () => {},
+        {
+            createElement: () => makeEl(),
+            body: { appendChild() {} },
+        },
+        500,
+        500,
+        60000,
+    )
+
+    assert.equal(fakeInput.min, '500')
+    assert.equal(fakeInput.max, '60000')
+    assert.equal(changeHandlers.length, 1)
+
+    fakeInput.value = '90000'
+    changeHandlers[0]()
+    assert.equal(fakeInput.value, '60000')
+    assert.equal(state.getDelay(), 60000)
+})
