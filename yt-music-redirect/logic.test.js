@@ -324,3 +324,262 @@ describe('shared storage and skip-once helpers', () => {
 		)
 	})
 })
+
+
+// ── T5cdace2e: shipped DOM-clearing wiring ─────────────────────────────
+
+function scriptSource() {
+	return fs.readFileSync(path.join(__dirname, 'yt-music-redirect.user.js'), 'utf8')
+}
+
+function findClosingBrace(src, openIndex) {
+	let depth = 0
+	let quote = null
+	for (let i = openIndex; i < src.length; i++) {
+		const ch = src[i]
+		if (quote) {
+			if (ch === '\\') i++
+			else if (ch === quote) quote = null
+			continue
+		}
+		if (ch === '/' && src[i + 1] === '/') {
+			const end = src.indexOf('\n', i)
+			if (end === -1) break
+			i = end
+			continue
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			const end = src.indexOf('*/', i + 2)
+			assert.ok(end !== -1, 'unterminated block comment')
+			i = end + 1
+			continue
+		}
+		if (ch === "'" || ch === '"' || ch === '`') {
+			quote = ch
+			continue
+		}
+		if (ch === '{') depth++
+		else if (ch === '}' && --depth === 0) return i
+	}
+	throw new Error('unbalanced braces')
+}
+
+// Slice one named function out of the userscript by matching braces, so these
+// tests exercise the shipped code rather than a hand-copied duplicate.
+function extractFunction(src, name) {
+	const start = src.indexOf(`function ${name}(`)
+	assert.ok(start > 0, `${name} not found in userscript`)
+	let parens = 0
+	let bodyOpen = -1
+	for (let i = src.indexOf('(', start); i < src.length; i++) {
+		if (src[i] === '(') parens++
+		else if (src[i] === ')' && --parens === 0) {
+			bodyOpen = src.indexOf('{', i)
+			break
+		}
+	}
+	assert.ok(bodyOpen > 0, `${name} body not found in userscript`)
+	return src.slice(start, findClosingBrace(src, bodyOpen) + 1)
+}
+
+// Extract the arrow-function body registered for a document event.
+function extractEventListenerBody(src, eventName) {
+	const marker = `document.addEventListener('${eventName}', () => {`
+	const start = src.indexOf(marker)
+	assert.ok(start !== -1, `${eventName} arrow listener not found`)
+	const bodyOpen = src.indexOf('{', start)
+	return src.slice(bodyOpen + 1, findClosingBrace(src, bodyOpen))
+}
+
+function makeFakeClassList(initial = []) {
+	const classes = new Set(initial)
+	return {
+		contains: (name) => classes.has(name),
+		add: (name) => classes.add(name),
+		remove: (name) => classes.delete(name),
+	}
+}
+
+describe('stale redirect UI clearing (T5cdace2e)', () => {
+	test('yt-navigate-finish clears the previous button and dropdown on /watch navigation', () => {
+		const src = scriptSource()
+		const removeDropdown = extractFunction(src, 'removeDropdown')
+		const removeRedirectButton = extractFunction(src, 'removeRedirectButton')
+		const handlerBody = extractEventListenerBody(src, 'yt-navigate-finish')
+
+		function runSpaNavigation(pathname, currentVideoId) {
+			const elements = new Map()
+			const events = []
+			const menuBtn = {
+				classList: makeFakeClassList(['ytmr-open', 'ytmr-btn-auto']),
+				remove() {
+					events.push('remove:menu-btn')
+					elements.delete('ytmr-menu-btn')
+				},
+			}
+			const dropdown = {
+				classList: makeFakeClassList(['ytmr-visible']),
+				remove() {
+					events.push('remove:dropdown')
+					elements.delete('ytmr-dropdown')
+				},
+			}
+			elements.set('ytmr-menu-btn', menuBtn)
+			elements.set('ytmr-dropdown', dropdown)
+
+			const state = new Function(
+				'document',
+				'window',
+				'getVideoId',
+				'retainSkippedVideoId',
+				'cancelPoll',
+				'handleWatch',
+				`
+				const DROPDOWN_ID = 'ytmr-dropdown'
+				const MENU_BTN_ID = 'ytmr-menu-btn'
+				let uiContext = { isYtm: false, videoId: 'stale-video' }
+				let fallbackVideoId = 'stale-video'
+				let skippedVideoId = 'stale-video'
+				let pageDataPlayerResponse = { videoDetails: { videoId: 'stale-video' } }
+				const checked = new Set(['stale-video'])
+				${removeDropdown}
+				${removeRedirectButton}
+				${handlerBody}
+				return { uiContext, fallbackVideoId, skippedVideoId, pageDataPlayerResponse, checked }
+				`
+			)(
+				{ getElementById: (id) => elements.get(id) || null },
+				{ location: { pathname } },
+				() => currentVideoId,
+				retainSkippedVideoId,
+				() => events.push('cancelPoll'),
+				() => events.push(`handleWatch:${currentVideoId}`)
+			)
+
+			return { state, events, elements, menuBtn, dropdown }
+		}
+
+		// /watch -> /watch: the previous video's controls must not linger.
+		const next = runSpaNavigation('/watch', 'vid2')
+		assert.deepEqual(next.events, [
+			'remove:dropdown',
+			'remove:menu-btn',
+			'cancelPoll',
+			'handleWatch:vid2',
+		])
+		assert.equal(next.elements.size, 0, 'button and dropdown removed from DOM')
+		assert.equal(next.menuBtn.classList.contains('ytmr-open'), false, 'open state cleared')
+		assert.equal(next.menuBtn.classList.contains('ytmr-btn-auto'), true, 'button styling untouched')
+		assert.equal(next.state.uiContext, null)
+		assert.equal(next.state.fallbackVideoId, null)
+		assert.equal(next.state.checked.size, 0)
+		assert.equal(next.state.skippedVideoId, null, 'skip-once memory dropped for a different video')
+		assert.equal(next.state.pageDataPlayerResponse, null, 'stale player response dropped')
+
+		// Navigating to the same video still clears the UI but keeps the skip-once memory.
+		const same = runSpaNavigation('/watch', 'stale-video')
+		assert.deepEqual(same.events, [
+			'remove:dropdown',
+			'remove:menu-btn',
+			'cancelPoll',
+			'handleWatch:stale-video',
+		])
+		assert.equal(same.state.skippedVideoId, 'stale-video')
+		assert.deepEqual(same.state.pageDataPlayerResponse, { videoDetails: { videoId: 'stale-video' } })
+
+		// Leaving /watch clears the UI without starting a new watch check.
+		const left = runSpaNavigation('/feed/subscriptions', null)
+		assert.deepEqual(left.events, ['remove:dropdown', 'remove:menu-btn', 'cancelPoll'])
+		assert.equal(left.elements.size, 0)
+	})
+
+	test('removeDropdown clears ytmr-open while leaving the button mounted', () => {
+		const removeDropdown = extractFunction(scriptSource(), 'removeDropdown')
+		const elements = new Map()
+		const menuBtn = { classList: makeFakeClassList(['ytmr-open']) }
+		const dropdown = {
+			removed: false,
+			remove() {
+				this.removed = true
+				elements.delete('ytmr-dropdown')
+			},
+		}
+		elements.set('ytmr-menu-btn', menuBtn)
+		elements.set('ytmr-dropdown', dropdown)
+
+		new Function(
+			'document',
+			`
+			const DROPDOWN_ID = 'ytmr-dropdown'
+			const MENU_BTN_ID = 'ytmr-menu-btn'
+			${removeDropdown}
+			removeDropdown()
+			`
+		)({ getElementById: (id) => elements.get(id) || null })
+
+		assert.equal(dropdown.removed, true)
+		assert.equal(elements.has('ytmr-menu-btn'), true, 'button survives for the next video')
+		assert.equal(menuBtn.classList.contains('ytmr-open'), false, 'open class cleared')
+	})
+
+	test('blocked channels remove the stale redirect UI from processVideoDetails', () => {
+		const src = scriptSource()
+		const processVideoDetails = extractFunction(src, 'processVideoDetails')
+
+		function runProcess(details, { blocked = ['chB'], list = [] } = {}) {
+			const events = []
+			new Function(
+				'decideRedirectAction',
+				'getVideoId',
+				'isChannelBlocked',
+				'isChannelInList',
+				'consumeSkipOnce',
+				'removeRedirectButton',
+				'injectRedirectButton',
+				'redirectToMusic',
+				'log',
+				'warn',
+				`
+				${processVideoDetails}
+				const details = ${JSON.stringify(details)}
+				processVideoDetails('vid2', details)
+				`
+			)(
+				decideRedirectAction,
+				() => 'vid2',
+				(id) => blocked.includes(id),
+				(id) => list.includes(id),
+				() => false,
+				() => events.push('removeRedirectButton'),
+				(context) => events.push(`inject:${context.category}:${context.channelId}`),
+				(videoId) => events.push(`redirect:${videoId}`),
+				() => {},
+				() => events.push('warn')
+			)
+			return events
+		}
+
+		assert.deepEqual(
+			runProcess({ category: 'Gaming', channelId: 'chB', channelName: 'Blocked Channel' }),
+			['removeRedirectButton']
+		)
+		// Partial response: the channel is known and blocked even before category arrives.
+		assert.deepEqual(
+			runProcess({ category: null, channelId: 'chB', channelName: 'Blocked Channel' }),
+			['removeRedirectButton']
+		)
+		// Blocklist wins over the auto-redirect list.
+		assert.deepEqual(
+			runProcess(
+				{ category: 'Music', channelId: 'chB', channelName: 'Blocked Channel' },
+				{ list: ['chB'] }
+			),
+			['removeRedirectButton']
+		)
+		// Ordinary channel still gets the manual button.
+		assert.deepEqual(
+			runProcess({ category: 'Gaming', channelId: 'ch9', channelName: 'Other Channel' }),
+			['inject:Gaming:ch9']
+		)
+	})
+})
